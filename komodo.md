@@ -25,6 +25,12 @@ For a new NAS deployment, create an empty directory on the Komodo Server, outsid
 mkdir -p /volume2/docker/credit-card-tracker
 ```
 
+The image build uses the Docker host network so dependency installation can reach PyPI. The running container uses the existing external Docker network `allowed-internet`. Confirm that network exists on the selected Komodo Server before deploying:
+
+```sh
+docker network inspect allowed-internet
+```
+
 The Docker daemon must be able to write there. This directory will contain `tracker.db`, `card_images/`, and temporary database backups. Cards, tags, fees, reminders, points, and import history are all tables inside `tracker.db`; legacy CSV/JSON files remain in the separate read-only `/import` mount. Do not set `DATA_DIR` to this host path: inside the container, `DATA_DIR` and `CARD_IMAGE_DIR` remain `/data` and `/data/card_images`.
 
 `HOST_DATA_DIR` selects the source mounted at container path `/data`:

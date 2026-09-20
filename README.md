@@ -34,6 +34,8 @@ Copy-Item .env.example .env
 docker compose up --build -d
 ```
 
+Image builds use the Docker host network so dependency installation can reach PyPI. Compose expects an existing external Docker network named `allowed-internet` for the running container.
+
 The default mapping is `127.0.0.1:8652:8000`, so the service is reachable only from the Docker host. Keep that binding when a reverse proxy runs on the same host. Change it to `8652:8000` only when trusted LAN access is intended. Set `APP_BASE_URL` to the externally visible HTTPS URL and `COOKIE_SECURE=true` behind HTTPS. There is no built-in user authentication.
 
 `HOST_DATA_DIR` selects the Docker storage source mounted at `/data`. Its default, `tracker-data`, preserves the existing named volume. Set it to an absolute host path such as `/volume2/docker/credit-card-tracker` for NAS bind storage. Inside the container, `DATA_DIR=/data` and `CARD_IMAGE_DIR=/data/card_images`; do not put the host path in either variable. Cards, tags, fees, reminders, points, and import history live in `/data/tracker.db`; artwork lives in `/data/card_images`. Legacy CSV/JSON source files remain in the separate read-only `/import` mount. Changing `HOST_DATA_DIR` switches storage and does not copy existing data. Keep the Compose project/Stack name stable, and follow the migration procedure in [`komodo.md`](komodo.md) before switching an existing deployment. Back up both `tracker.db` and `card_images` before upgrades or migration.

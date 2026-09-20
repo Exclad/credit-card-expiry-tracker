@@ -1,6 +1,8 @@
 services:
   tracker:
-    build: .
+    build:
+      context: .
+      network: host
     restart: unless-stopped
     env_file: [.env]
     environment:
@@ -19,5 +21,10 @@ services:
     volumes:
       - ${HOST_DATA_DIR:-tracker-data}:/data
       - ./legacy-import:/import:ro
+    networks:
+      - allowed-internet
 volumes:
   tracker-data:
+networks:
+  allowed-internet:
+    external: true
