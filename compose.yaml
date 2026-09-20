@@ -11,7 +11,7 @@ services:
       LEGACY_CARDS_FILE: /import/my_cards.csv
       LEGACY_TAGS_FILE: /import/my_tags.json
     ports:
-      - "127.0.0.1:8652:8000"
+      - "12012:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
       interval: 30s

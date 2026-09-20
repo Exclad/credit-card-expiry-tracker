@@ -2,7 +2,7 @@
 
 This repository is a Docker Compose `Stack`. Komodo clones the Forgejo repository onto the selected Server, writes the Stack environment to `.env`, and runs `compose.yaml` from the checkout.
 
-The application has no login. Keep `127.0.0.1:8652:8000` and put an authenticated HTTPS reverse proxy on the same host unless direct access is restricted to a trusted network.
+The application has no login. The default `12012:8000` mapping permits direct access from the LAN; restrict it to a trusted network or put an authenticated HTTPS reverse proxy in front of it.
 
 ## 1. Add the Forgejo provider
 
@@ -78,7 +78,7 @@ Leave `DATA_DIR` and `CARD_IMAGE_DIR` out of the Stack environment. `compose.yam
 Deploy the Stack, then check:
 
 1. The `tracker` service becomes healthy.
-2. `http://127.0.0.1:8652` responds on the Docker host, or the authenticated HTTPS proxy reaches it.
+2. `http://127.0.0.1:12012` responds on the Docker host and `http://<server-lan-ip>:12012` responds from the trusted LAN, or the authenticated HTTPS proxy reaches it.
 3. Add a test card and confirm `/volume2/docker/credit-card-tracker/tracker.db` exists.
 4. Redeploy the Stack and confirm the test card remains.
 5. Add card artwork through the documented data directory and confirm it remains under `/volume2/docker/credit-card-tracker/card_images` after another redeploy.

@@ -54,7 +54,7 @@ jobs:
           docker compose up -d
 
           for attempt in $(seq 1 45); do
-            if curl --fail --silent --show-error http://127.0.0.1:8652/ > /tmp/card-ledger-dashboard.html; then
+            if curl --fail --silent --show-error http://127.0.0.1:12012/ > /tmp/card-ledger-dashboard.html; then
               break
             fi
             if [ "$attempt" -eq 45 ]; then
@@ -64,31 +64,31 @@ jobs:
             sleep 2
           done
 
-          curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-cards.html
+          curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-cards.html
           grep -q 'Your portfolio starts here' /tmp/card-ledger-cards.html
-          curl --fail --silent --show-error http://127.0.0.1:8652/points > /tmp/card-ledger-points.html
+          curl --fail --silent --show-error http://127.0.0.1:12012/points > /tmp/card-ledger-points.html
           grep -q 'No points accounts yet' /tmp/card-ledger-points.html
           grep -q 'Switch to light theme' /tmp/card-ledger-dashboard.html
 
           cookie_jar=/tmp/card-ledger-cookies.txt
           curl --fail --silent --show-error --cookie-jar "$cookie_jar" \
-            http://127.0.0.1:8652/ > /tmp/card-ledger-form.html
+            http://127.0.0.1:12012/ > /tmp/card-ledger-form.html
           csrf_token=$(awk '$6 == "csrf_token" { print $7 }' "$cookie_jar")
           test -n "$csrf_token"
           status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --cookie "$cookie_jar" --cookie-jar "$cookie_jar" \
-            --request POST http://127.0.0.1:8652/cards \
+            --request POST http://127.0.0.1:12012/cards \
             --data-urlencode "csrf_token=$csrf_token" \
             --data-urlencode 'bank=CI Bank' \
             --data-urlencode 'name=CI Smoke Card' \
             --data-urlencode 'annual_fee=1')
           test "$status" = 303
-          curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-created.html
+          curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-created.html
           grep -q 'CI Smoke Card' /tmp/card-ledger-created.html
 
           docker compose restart tracker
           for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-after-restart.html; then
+            if curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-after-restart.html; then
               break
             fi
             if [ "$attempt" -eq 30 ]; then
@@ -109,7 +109,7 @@ jobs:
           docker compose up -d
 
           for attempt in $(seq 1 45); do
-            if curl --fail --silent --show-error http://127.0.0.1:8652/ > /tmp/card-ledger-bind.html; then
+            if curl --fail --silent --show-error http://127.0.0.1:12012/ > /tmp/card-ledger-bind.html; then
               break
             fi
             if [ "$attempt" -eq 45 ]; then
@@ -121,16 +121,16 @@ jobs:
 
           test -f "$HOST_DATA_DIR/tracker.db"
           test -f "$HOST_DATA_DIR/card_images/ci-bind.png"
-          test "$(curl --fail --silent --show-error http://127.0.0.1:8652/images/ci-bind.png)" = 'bind-image'
+          test "$(curl --fail --silent --show-error http://127.0.0.1:12012/images/ci-bind.png)" = 'bind-image'
 
           bind_cookie_jar=/tmp/card-ledger-bind-cookies.txt
           curl --fail --silent --show-error --cookie-jar "$bind_cookie_jar" \
-            http://127.0.0.1:8652/ > /tmp/card-ledger-bind-form.html
+            http://127.0.0.1:12012/ > /tmp/card-ledger-bind-form.html
           bind_csrf_token=$(awk '$6 == "csrf_token" { print $7 }' "$bind_cookie_jar")
           test -n "$bind_csrf_token"
           bind_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --cookie "$bind_cookie_jar" --cookie-jar "$bind_cookie_jar" \
-            --request POST http://127.0.0.1:8652/cards \
+            --request POST http://127.0.0.1:12012/cards \
             --data-urlencode "csrf_token=$bind_csrf_token" \
             --data-urlencode 'bank=CI Bind Bank' \
             --data-urlencode 'name=CI Bind Card' \
@@ -139,7 +139,7 @@ jobs:
 
           docker compose restart tracker
           for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-bind-after-restart.html; then
+            if curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-bind-after-restart.html; then
               break
             fi
             if [ "$attempt" -eq 30 ]; then

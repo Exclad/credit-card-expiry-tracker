@@ -44,7 +44,7 @@ def load_settings() -> Settings:
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN") or None,
         telegram_chat_ids=frozenset(x.strip() for x in os.getenv("TELEGRAM_CHAT_ID", "").split(",") if x.strip()),
         telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET") or None,
-        app_base_url=os.getenv("APP_BASE_URL", "http://127.0.0.1:8652").rstrip("/"),
+        app_base_url=os.getenv("APP_BASE_URL", "http://127.0.0.1:12012").rstrip("/"),
         timezone=ZoneInfo(tz_name),
         currency=os.getenv("APP_CURRENCY", "SGD"),
         cookie_secure=_bool("COOKIE_SECURE"),

@@ -6,7 +6,7 @@
 - All web mutations are POST and require the double-submit `csrf_token` form value.
 - Keep test data isolated with a temporary `DATA_DIR`; background jobs remain opt-in.
 - `START_BACKGROUND_JOBS=true` runs integrated Telegram polling and reminders under the renewable SQLite `background_lease`; keep its lease semantics intact.
-- Local runtime uses loopback port `8652`; Docker maps host `8652` to container `8000`.
+- Local runtime uses loopback port `12012`; Docker maps LAN-accessible host port `12012` to container port `8000`.
 - Read `docs/UI.md` for durable UI decisions and acceptance dimensions.
 - Read `docs/ADVERSARIAL_REVIEW.md` before changing validation, import, backup, Telegram, or SQLite lease behavior.
 - Read `README.md` and `komodo.md` for Compose, CI, persistent-volume, and Komodo deployment instructions.
