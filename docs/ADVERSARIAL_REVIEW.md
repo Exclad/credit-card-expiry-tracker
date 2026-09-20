@@ -8,6 +8,7 @@ Updated: 2026-09-20
 - Points recording now rejects blank or oversized account names, negative/out-of-range balances, and invalid sources before SQLite writes.
 - Legacy spend-log rows now resolve the imported card by its exact `legacy_source_key` before falling back to the raw legacy ID. A collision with an existing card ID therefore cannot attach spend to the wrong card.
 - Authenticated Telegram updates with malformed callback data are ignored safely. Callback IDs and status values are parsed and allowlisted before database operations; mutation commands also require Telegram's integer `update_id` for replay-safe idempotency.
+- Telegram dashboard mutations require CSRF. The connection check targets only configured allowlisted chats, never renders the bot token or chat IDs, and stores only a generic exception type on failure so request URLs cannot disclose a token.
 - Legacy rows with no month value no longer produce an invalid `fee_month=0`.
 - Backup downloads use unique private snapshots and remove each snapshot after the response completes, preventing concurrent downloads from overwriting a shared `tracker-latest.db` file.
 - Fee transitions and points delta calculation reserve the SQLite writer before reading current state, preventing concurrent updates from applying decisions based on stale rows.

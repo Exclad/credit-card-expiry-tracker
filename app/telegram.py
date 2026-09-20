@@ -26,6 +26,13 @@ class TelegramClient:
         updates = result.get("result",[]) if isinstance(result,dict) else []
         return [update for update in updates if isinstance(update, dict)] if isinstance(updates, list) else []
 
+    def get_identity(self) -> dict:
+        response = self.transport("getMe", {})
+        identity = response.get("result", {}) if isinstance(response, dict) else {}
+        if not isinstance(identity, dict) or not identity.get("id"):
+            raise RuntimeError("Telegram returned an invalid bot identity")
+        return identity
+
     def _transport(self, method: str, payload: dict) -> dict:
         body = parse.urlencode(payload).encode()
         req = request.Request(f"https://api.telegram.org/bot{self.token}/{method}", data=body)

@@ -194,34 +194,102 @@ class Tracker:
             history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY recorded_at DESC,e.id DESC LIMIT 100").fetchall()
             return accounts, history
 
-    def schedule_reminders(self, today: date, lead_days=(30, 14, 7)) -> int:
+    def telegram_preferences(self) -> dict:
+        defaults = {
+            "fee_lead_enabled": True,
+            "fee_lead_days": (30, 14, 7),
+            "waiver_enabled": True,
+            "waiver_repeat_days": 7,
+            "points_enabled": True,
+            "points_stale_days": 31,
+        }
+        with self.db.connect() as conn:
+            values = {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.settings.%'")}
+        prefix = "telegram.settings."
+        try:
+            lead_days = tuple(sorted({int(value) for value in values.get(prefix + "fee_lead_days", "30,14,7").split(",")}, reverse=True))
+            waiver_repeat_days = int(values.get(prefix + "waiver_repeat_days", defaults["waiver_repeat_days"]))
+            points_stale_days = int(values.get(prefix + "points_stale_days", defaults["points_stale_days"]))
+        except ValueError:
+            lead_days = defaults["fee_lead_days"]
+            waiver_repeat_days = defaults["waiver_repeat_days"]
+            points_stale_days = defaults["points_stale_days"]
+        return {
+            "fee_lead_enabled": values.get(prefix + "fee_lead_enabled", "1") == "1",
+            "fee_lead_days": lead_days or defaults["fee_lead_days"],
+            "waiver_enabled": values.get(prefix + "waiver_enabled", "1") == "1",
+            "waiver_repeat_days": waiver_repeat_days,
+            "points_enabled": values.get(prefix + "points_enabled", "1") == "1",
+            "points_stale_days": points_stale_days,
+        }
+
+    def save_telegram_preferences(self, values: dict) -> dict:
+        allowed_lead_days = {7, 14, 30, 60}
+        try:
+            lead_days = tuple(sorted({int(value) for value in values.get("fee_lead_days", ())}, reverse=True))
+            waiver_repeat_days = int(values.get("waiver_repeat_days", 7))
+            points_stale_days = int(values.get("points_stale_days", 31))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Telegram reminder intervals must be whole numbers") from exc
+        fee_lead_enabled = bool(values.get("fee_lead_enabled"))
+        if not lead_days and not fee_lead_enabled:
+            lead_days = (30, 14, 7)
+        if not lead_days or not set(lead_days) <= allowed_lead_days:
+            raise ValueError("Select at least one valid annual-fee reminder")
+        if waiver_repeat_days not in {3, 7, 14, 30}:
+            raise ValueError("Invalid waiver follow-up interval")
+        if points_stale_days not in {14, 31, 60, 90}:
+            raise ValueError("Invalid points reminder interval")
+        stored = {
+            "fee_lead_enabled": "1" if fee_lead_enabled else "0",
+            "fee_lead_days": ",".join(str(day) for day in lead_days),
+            "waiver_enabled": "1" if values.get("waiver_enabled") else "0",
+            "waiver_repeat_days": str(waiver_repeat_days),
+            "points_enabled": "1" if values.get("points_enabled") else "0",
+            "points_stale_days": str(points_stale_days),
+        }
+        with self.db.connect() as conn:
+            for key, value in stored.items():
+                conn.execute("INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"telegram.settings.{key}", value))
+            conn.execute("DELETE FROM reminders WHERE sent_at IS NULL AND kind IN ('fee_lead','waiver_followup','points_stale')")
+        return self.telegram_preferences()
+
+    def schedule_reminders(self, today: date, lead_days=None) -> int:
+        preferences = self.telegram_preferences()
+        lead_days = tuple(lead_days) if lead_days is not None else preferences["fee_lead_days"]
         made = 0
         with self.db.connect() as conn:
-            cards = conn.execute("SELECT id,fee_anchor_date FROM cards WHERE fee_anchor_date IS NOT NULL AND cancelled_on IS NULL").fetchall()
-            for card in cards:
-                occurrence = next_annual_fee(date.fromisoformat(card[1]), today)
-                conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card[0], occurrence.isoformat()))
-                cycle = conn.execute("SELECT id FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card[0], occurrence.isoformat())).fetchone()
-                for lead in lead_days:
-                    due = occurrence - timedelta(days=lead)
-                    key = f"fee:{cycle[0]}:lead:{lead}"
-                    made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('fee_lead','fee_cycle',?,?,?)", (str(cycle[0]),due.isoformat(),key)).rowcount
-            for cycle in conn.execute("SELECT id,next_follow_up_on FROM fee_cycles WHERE status='waiver_requested' AND next_follow_up_on IS NOT NULL"):
-                key = f"waiver:{cycle[0]}:{cycle[1]}"
-                made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
-            for account in conn.execute("SELECT id,stale_after_days FROM points_accounts"):
-                latest = conn.execute("SELECT date(recorded_at) FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC LIMIT 1", (account[0],)).fetchone()
-                if latest:
-                    due = date.fromisoformat(latest[0]) + timedelta(days=account[1])
-                    key = f"points:{account[0]}:{due.isoformat()}"
-                    made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
+            if preferences["fee_lead_enabled"]:
+                cards = conn.execute("SELECT id,fee_anchor_date FROM cards WHERE fee_anchor_date IS NOT NULL AND cancelled_on IS NULL").fetchall()
+                for card in cards:
+                    occurrence = next_annual_fee(date.fromisoformat(card[1]), today)
+                    conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card[0], occurrence.isoformat()))
+                    cycle = conn.execute("SELECT id FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card[0], occurrence.isoformat())).fetchone()
+                    for lead in lead_days:
+                        due = occurrence - timedelta(days=lead)
+                        key = f"fee:{cycle[0]}:lead:{lead}"
+                        made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('fee_lead','fee_cycle',?,?,?)", (str(cycle[0]),due.isoformat(),key)).rowcount
+            if preferences["waiver_enabled"]:
+                for cycle in conn.execute("SELECT id,next_follow_up_on FROM fee_cycles WHERE status='waiver_requested' AND next_follow_up_on IS NOT NULL"):
+                    key = f"waiver:{cycle[0]}:{cycle[1]}"
+                    made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
+            if preferences["points_enabled"]:
+                for account in conn.execute("SELECT id FROM points_accounts"):
+                    latest = conn.execute("SELECT date(recorded_at) FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC LIMIT 1", (account[0],)).fetchone()
+                    if latest:
+                        due = date.fromisoformat(latest[0]) + timedelta(days=preferences["points_stale_days"])
+                        key = f"points:{account[0]}:{due.isoformat()}"
+                        made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
         return made
 
     def deliver_due(self, today: date, send: Callable[[str], None]) -> int:
+        preferences = self.telegram_preferences()
+        enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"]}
         sent = 0
         with self.db.connect() as conn:
             rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
               WHERE r.sent_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
+        rows = [row for row in rows if enabled.get(row["kind"], False)]
         latest_lead = {}
         for row in rows:
             if row["kind"] == "fee_lead": latest_lead[row["entity_id"]] = row["id"]
@@ -246,7 +314,7 @@ class Tracker:
                     if row["kind"] == "waiver_followup":
                         cycle = conn.execute("SELECT status FROM fee_cycles WHERE id=?", (row["entity_id"],)).fetchone()
                         if cycle and cycle[0] == "waiver_requested":
-                            next_due = date.fromisoformat(row["due_on"]) + timedelta(days=7)
+                            next_due = date.fromisoformat(row["due_on"]) + timedelta(days=preferences["waiver_repeat_days"])
                             conn.execute("UPDATE fee_cycles SET next_follow_up_on=? WHERE id=?", (next_due.isoformat(),row["entity_id"]))
                             conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (row["entity_id"],next_due.isoformat(),f"waiver:{row['entity_id']}:{next_due.isoformat()}"))
                 sent += 1

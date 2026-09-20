@@ -225,6 +225,63 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pass
         return FileResponse(target,media_type="application/vnd.sqlite3",filename=f"card-keeper-{local_today().isoformat()}.db",background=BackgroundTask(cleanup))
 
+    @app.get("/telegram", response_class=HTMLResponse)
+    def telegram_dashboard(request: Request, result: str | None = None):
+        preferences = tracker.telegram_preferences()
+        with db.connect() as conn:
+            summary = conn.execute("""SELECT
+              sum(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) sent_count,
+              sum(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END) pending_count,
+              sum(CASE WHEN sent_at IS NULL AND last_error IS NOT NULL THEN 1 ELSE 0 END) failed_count,
+              max(sent_at) last_sent_at FROM reminders""").fetchone()
+            upcoming = conn.execute("""SELECT kind,due_on,attempts,last_error FROM reminders
+              WHERE sent_at IS NULL ORDER BY due_on LIMIT 8""").fetchall()
+            connection = {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.connection.%'")}
+        flash = None
+        if result == "saved": flash = {"kind": "success", "message": "Telegram notification settings saved."}
+        if result == "test-ok": flash = {"kind": "success", "message": "Telegram connection verified and test message sent."}
+        if result == "test-failed": flash = {"kind": "error", "message": "Telegram connection test failed. Check the status below and container logs."}
+        return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, upcoming=upcoming,
+                    configured=bool(cfg.telegram_bot_token and cfg.telegram_chat_ids), token_configured=bool(cfg.telegram_bot_token), chat_count=len(cfg.telegram_chat_ids),
+                    worker_enabled=cfg.start_background_jobs, webhook_enabled=bool(cfg.telegram_webhook_secret), connection=connection, flash=flash)
+
+    @app.post("/telegram/settings")
+    async def telegram_settings(request: Request):
+        form = await protected_form(request)
+        tracker.save_telegram_preferences({
+            "fee_lead_enabled": form.get("fee_lead_enabled") == "on",
+            "fee_lead_days": form.getlist("fee_lead_days"),
+            "waiver_enabled": form.get("waiver_enabled") == "on",
+            "waiver_repeat_days": form.get("waiver_repeat_days"),
+            "points_enabled": form.get("points_enabled") == "on",
+            "points_stale_days": form.get("points_stale_days"),
+        })
+        return RedirectResponse("/telegram?result=saved", 303)
+
+    @app.post("/telegram/test")
+    async def telegram_test(request: Request):
+        await protected_form(request)
+        if not cfg.telegram_bot_token or not cfg.telegram_chat_ids:
+            raise HTTPException(409, "Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first")
+        client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
+        stamp = datetime.now(cfg.timezone).isoformat(timespec="seconds")
+        try:
+            identity = await _run_blocking(client.get_identity)
+            for chat_id in cfg.telegram_chat_ids:
+                await _run_blocking(client.send, chat_id, "Card Ledger connection check succeeded.")
+            values = {"telegram.connection.status": "ok", "telegram.connection.checked_at": stamp,
+                      "telegram.connection.bot_name": str(identity.get("username") or identity.get("first_name") or "Connected bot")[:100],
+                      "telegram.connection.error": ""}
+            result = "test-ok"
+        except Exception as exc:
+            values = {"telegram.connection.status": "error", "telegram.connection.checked_at": stamp,
+                      "telegram.connection.error": f"{type(exc).__name__}: connection check failed"}
+            result = "test-failed"
+        with db.connect() as conn:
+            for key, value in values.items():
+                conn.execute("INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+        return RedirectResponse(f"/telegram?result={result}", 303)
+
     @app.post("/telegram/webhook")
     async def telegram_webhook(request: Request):
         if not cfg.telegram_bot_token or not cfg.telegram_webhook_secret: raise HTTPException(404)

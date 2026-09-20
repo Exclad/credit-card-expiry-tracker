@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Telegram{% endblock %}
+{% block content %}
+<section class="page-hero compact-hero telegram-hero">
+  <div><p class="eyebrow">Notification control centre</p><h1>Telegram</h1><p class="hero-copy">See what the bot sends, verify the connection, and choose when Card Ledger should get your attention.</p></div>
+  <div class="connection-badge {% if configured and worker_enabled %}is-ready{% else %}is-warning{% endif %}"><span></span>{% if configured and worker_enabled %}Ready to deliver{% elif configured %}Configured · worker off{% else %}Setup required{% endif %}</div>
+</section>
+
+<section class="telegram-status-grid">
+  <article class="telegram-status-card"><span class="metric-caption">Configuration</span><strong>{{ 'Connected' if configured else 'Not configured' }}</strong><p>{{ chat_count }} allowlisted chat{{ 's' if chat_count != 1 else '' }} · token {{ 'present' if token_configured else 'missing' }}</p></article>
+  <article class="telegram-status-card"><span class="metric-caption">Delivery worker</span><strong>{{ 'Running' if worker_enabled else 'Disabled' }}</strong><p>{% if worker_enabled %}Polling and scheduled reminders are active.{% else %}Set <span class="mono">START_BACKGROUND_JOBS=true</span> to send scheduled reminders.{% endif %}</p></article>
+  <article class="telegram-status-card"><span class="metric-caption">Delivery history</span><strong>{{ summary['sent_count'] or 0 }} sent</strong><p>{{ summary['pending_count'] or 0 }} pending · {{ summary['failed_count'] or 0 }} awaiting retry</p></article>
+  <article class="telegram-status-card"><span class="metric-caption">Last delivery</span><strong>{% if summary['last_sent_at'] %}<time class="js-local-datetime" datetime="{{ summary['last_sent_at'] }}">{{ summary['last_sent_at'] }}</time>{% else %}Not yet{% endif %}</strong><p>{% if connection.get('telegram.connection.checked_at') %}Connection checked <time class="js-local-datetime" datetime="{{ connection.get('telegram.connection.checked_at') }}">{{ connection.get('telegram.connection.checked_at') }}</time>{% else %}Run a connection check when setup is complete.{% endif %}</p></article>
+</section>
+
+<div class="telegram-layout">
+  <section class="telegram-main">
+    <form action="/telegram/settings" method="post" class="form-panel telegram-settings">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-panel-heading"><div><p class="eyebrow">Delivery preferences</p><h2>What should reach Telegram?</h2></div><span class="panel-number">01</span></div>
+
+      <fieldset class="notification-setting">
+        <legend><label class="toggle-row"><input type="checkbox" name="fee_lead_enabled" {% if preferences.fee_lead_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Annual fee reminders</strong><small>Get advance notice before an upcoming annual fee date.</small></span></label></legend>
+        <div class="choice-row"><span>Notify me</span>{% for day in [60,30,14,7] %}<label class="choice-chip"><input type="checkbox" name="fee_lead_days" value="{{ day }}" {% if day in preferences.fee_lead_days %}checked{% endif %}><span>{{ day }} days before</span></label>{% endfor %}</div>
+      </fieldset>
+
+      <fieldset class="notification-setting">
+        <legend><label class="toggle-row"><input type="checkbox" name="waiver_enabled" {% if preferences.waiver_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Waiver follow-ups</strong><small>Keep following up while a fee remains in waiver requested status.</small></span></label></legend>
+        <label class="field compact-field"><span>Repeat every</span><select name="waiver_repeat_days">{% for day in [3,7,14,30] %}<option value="{{ day }}" {% if day == preferences.waiver_repeat_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
+      </fieldset>
+
+      <fieldset class="notification-setting">
+        <legend><label class="toggle-row"><input type="checkbox" name="points_enabled" {% if preferences.points_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Points balance checks</strong><small>Prompt for a fresh balance after an account has not been updated.</small></span></label></legend>
+        <label class="field compact-field"><span>Consider a balance stale after</span><select name="points_stale_days">{% for day in [14,31,60,90] %}<option value="{{ day }}" {% if day == preferences.points_stale_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
+      </fieldset>
+
+      <div class="settings-submit"><button class="button button-primary" type="submit">Save notification settings</button><span>Changes apply to the next scheduling pass.</span></div>
+    </form>
+
+    <section class="detail-panel telegram-queue">
+      <div class="panel-heading"><div><p class="eyebrow">Delivery queue</p><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
+      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% else %}Points balance check{% endif %}</strong><small>Due {{ reminder.due_on }}{% if reminder.last_error %} · Retry {{ reminder.attempts }}{% endif %}</small></div><span class="event-amount">{{ reminder.kind|replace('_',' ') }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications are queued yet. Reminders appear after cards and points accounts have relevant dates.</p></div>{% endfor %}</div>
+    </section>
+  </section>
+
+  <aside class="telegram-aside">
+    <section class="detail-panel connection-panel">
+      <div class="panel-heading"><div><p class="eyebrow">Connection</p><h2>Bot health</h2></div><span class="connection-dot {% if connection.get('telegram.connection.status') == 'ok' %}is-ok{% elif connection.get('telegram.connection.status') == 'error' %}is-error{% endif %}"></span></div>
+      <dl class="key-value-list"><div><dt>Token</dt><dd>{{ 'Configured' if token_configured else 'Missing' }}</dd></div><div><dt>Chats</dt><dd>{{ chat_count }}</dd></div><div><dt>Polling worker</dt><dd>{{ 'On' if worker_enabled else 'Off' }}</dd></div><div><dt>Webhook secret</dt><dd>{{ 'Configured' if webhook_enabled else 'Not set' }}</dd></div>{% if connection.get('telegram.connection.bot_name') %}<div><dt>Bot</dt><dd>@{{ connection.get('telegram.connection.bot_name') }}</dd></div>{% endif %}</dl>
+      {% if connection.get('telegram.connection.error') %}<p class="connection-error">{{ connection.get('telegram.connection.error') }}</p>{% endif %}
+      <form action="/telegram/test" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-secondary button-full" type="submit" {% if not configured %}disabled{% endif %}>Send test message</button></form>
+      <p class="micro-note">This verifies the bot token and sends one test message to every allowlisted chat. Secrets are never displayed here.</p>
+    </section>
+
+    <section class="detail-panel message-preview">
+      <p class="eyebrow">What you receive</p><h2>Plain, actionable messages</h2>
+      <div class="telegram-bubble"><strong>Annual fee</strong><p>UOB One: review the annual fee by 2026-10-01 (fee date 2026-10-31, status upcoming)</p></div>
+      <div class="telegram-bubble"><strong>Waiver follow-up</strong><p>DBS Altitude: follow up on the waiver by 2026-10-08 (fee date 2026-10-01, status waiver requested)</p></div>
+      <div class="telegram-bubble"><strong>Points check</strong><p>UOB UNI$: balance check due 2026-10-20</p></div>
+    </section>
+
+    <section class="aside-note"><strong>Bot commands already available</strong><p><span class="mono">/fees</span> shows open fee cycles. <span class="mono">/points</span> lists reward accounts. <span class="mono">/points NAME BALANCE</span> records a new balance.</p></section>
+  </aside>
+</div>
+{% endblock %}

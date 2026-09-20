@@ -134,3 +134,22 @@ def test_archiving_card_keeps_card_history(tmp_path):
             row=conn.execute("SELECT cancelled_on FROM cards WHERE id=?",(card_id,)).fetchone()
             event_count=conn.execute("SELECT count(*) FROM fee_events WHERE cycle_id=?",(cycle["id"],)).fetchone()[0]
         assert row and row["cancelled_on"] and event_count == 1
+
+
+def test_telegram_dashboard_and_settings(tmp_path):
+    settings=Settings(tmp_path,tmp_path/"images",None,None,None,frozenset(),None,"http://test",ZoneInfo("Asia/Singapore"),"SGD",False,False)
+    app=create_app(settings)
+    with TestClient(app) as client:
+        response=client.get("/telegram")
+        assert response.status_code == 200
+        assert 'href="/telegram" class="is-active"' in response.text
+        assert "Annual fee reminders" in response.text
+        assert "START_BACKGROUND_JOBS=true" in response.text
+        token=client.cookies["csrf_token"]
+        saved=client.post("/telegram/settings",data={"csrf_token":token,"fee_lead_enabled":"on","fee_lead_days":["60","14"],"waiver_repeat_days":"14","points_enabled":"on","points_stale_days":"60"},follow_redirects=False)
+        assert saved.status_code == 303 and saved.headers["location"] == "/telegram?result=saved"
+        preferences=app.state.tracker.telegram_preferences()
+        assert preferences["fee_lead_days"] == (60,14)
+        assert not preferences["waiver_enabled"]
+        assert preferences["points_stale_days"] == 60
+        assert client.post("/telegram/test",data={"csrf_token":token}).status_code == 409
