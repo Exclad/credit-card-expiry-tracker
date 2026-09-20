@@ -4,19 +4,25 @@ Updated: 2026-09-20
 
 ## Current state
 
-`credit-card-tracker-final` is the rebuilt Card Ledger application. The publish checkout, `credit-card-tracker-publish`, is the versioned release tree and carries the upstream repository history. Keep runtime data and private imports out of that checkout.
+Release commit `7bbb7a8` is CI-validated. The application is a server-rendered FastAPI service with SQLite persistence covering cards, tags, images, annual-fee recurrence and lifecycle events, waiver follow-ups, reminders, shared UOB UNI$ balances, points history, legacy CSV import, backup, CSV export, and opt-in Telegram integration.
 
-The application is a server-rendered FastAPI service with SQLite persistence. It covers cards, tags, images, annual-fee recurrence and lifecycle events, waiver follow-ups, reminders, shared UOB UNI$ balances, points history, legacy CSV import, backup, CSV export, and opt-in Telegram integration.
-
-The current product work is complete for the documented scope:
+The reviewed product work is complete for the documented scope:
 
 - Empty card and points states have usable calls to action.
-- The dark theme is the default. The header toggle persists the choice in browser storage and the light palette remains readable.
-- The adversarial review fixed input validation, import collision handling, malformed Telegram callbacks, backup snapshot races, and stale SQLite read/modify/write decisions.
+- Dark theme is the default. The header toggle persists the choice in browser storage and the light palette remains readable.
+- Adversarial review fixes cover input validation, import collision handling, malformed Telegram callbacks, backup snapshot races, and stale SQLite read/modify/write decisions.
 - Background polling and `app/jobs.py:run_once()` share a renewable SQLite lease. Network Telegram calls run outside the event loop and cancellation waits for worker shutdown before lease release.
-- Docker/Compose files, `.dockerignore`, the Komodo guide, and a GitHub Actions workflow are present.
+- Docker/Compose files, `.dockerignore`, the Komodo guide, and GitHub Actions workflow are present.
+- Tracked card artwork is available in the release source. Clean installs also work without artwork and can add images later. The release archive preserves repository history.
 
 See [UI.md](UI.md) for durable UI decisions and acceptance checks. See [ADVERSARIAL_REVIEW.md](ADVERSARIAL_REVIEW.md) for reviewed risks and fixes. See [`komodo.md`](../komodo.md) and [README.md](../README.md) for deployment operation.
+
+## Verification
+
+- [GitHub Actions run 35508712618](https://github.com/Exclad/credit-card-expiry-tracker/actions/runs/35508712618) passed both jobs: Python tests in 17 seconds and Compose smoke in 20 seconds.
+- The Compose smoke built and started the image, checked empty `/cards` and `/points`, verified the theme toggle, created a card through the CSRF-protected route, and verified persistence after restart.
+- The current local virtual environment reports 29 tests passing with two dependency deprecation warnings.
+- `pip-audit` reports no known vulnerabilities for the installed dependencies.
 
 ## Operational constraints
 
@@ -27,27 +33,18 @@ See [UI.md](UI.md) for durable UI decisions and acceptance checks. See [ADVERSAR
 - Month-only imported fee data remains approximate until the user confirms an exact date. Ambiguous legacy shared-pool balances remain unresolved until explicit reconciliation.
 - Spend entry and broader analytics remain deferred; imported spend and welcome-bonus rows are retained for context.
 
-## Deployment state
+## Deployment handoff
+
+The remaining deployment work is operator-side: mirror the validated release to Forgejo, create or update the Komodo Stack from that Forgejo repository, configure private environment values through Komodo, preserve the `tracker-data` volume, and verify the service behind the intended private network or authenticated reverse proxy. No user Forgejo or Komodo server was accessed from this workspace, so no live deployment is claimed.
 
 Compose expects a deliberately created `.env` copied from `.env.example`. The default host mapping is loopback `127.0.0.1:8652:8000`; `/data` is persisted by the named `tracker-data` volume, and `legacy-import` is read-only. Keep the Compose Stack/project name and volume stable across redeploys.
-
-`.github/workflows/ci.yml` runs the Python test suite and an isolated Compose smoke test on push, pull request, and manual dispatch. The smoke test builds the image, checks `/`, `/cards`, `/points`, and the theme toggle, creates a card through the CSRF-protected route, verifies it after restart, and removes the test volume. Failure logs are emitted before cleanup.
-
-The local environment has no Docker executable, so image build and Compose runtime checks have not been run here. GitHub Actions must run the workflow after the publish checkout receives the reviewed commit; do not report Docker validation as passed before that run succeeds.
-
-## Release sequence
-
-1. Copy the reviewed deployment/docs/workflow changes into `credit-card-tracker-publish` without copying `data`, `.env`, `.venv`, `legacy-import`, or backups.
-2. Run the current Python tests and inspect the publish diff.
-3. Push the reviewed commit to the authorized GitHub repository and mirror it to Forgejo as planned.
-4. Require the CI workflow to pass, including the Compose smoke job.
-5. Create or update the Komodo Stack from the Forgejo repository, configure private environment values through Komodo, and verify the service health and logs before any wider exposure.
 
 ## Navigation
 
 - `app/main.py`: routes, CSRF, startup, backup/export, webhook, and worker lifecycle.
 - `app/services.py`: card, fee, points, reminder, and legacy import behavior.
-- `app/db.py`: SQLite schema, migrations, writer lease, and backup.
+- `app/db.py`: SQLite schema, migrations, and backup.
+- `app/lease.py`: renewable SQLite worker lease.
 - `app/domain.py`: recurrence, money validation, and points classification.
 - `app/telegram.py`, `app/jobs.py`: Telegram delivery and lease-backed workers.
 - `templates/`, `static/`: server-rendered UI and theme behavior.
