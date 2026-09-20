@@ -44,10 +44,12 @@ jobs:
               docker compose logs --no-color
             fi
             docker compose down -v --remove-orphans || true
+            docker network rm allowed-internet || true
             exit "$status"
           }
           trap cleanup EXIT
 
+          docker network create allowed-internet
           docker compose build
           docker compose up -d
 
