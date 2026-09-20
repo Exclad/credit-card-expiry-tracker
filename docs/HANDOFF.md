@@ -4,7 +4,7 @@ Updated: 2026-09-20
 
 ## Current state
 
-The working release is based on published commit `53083eb` with a pending storage/UI/documentation revision. The application is a server-rendered FastAPI service with SQLite persistence covering cards, tags, images, annual-fee recurrence and lifecycle events, waiver follow-ups, reminders, shared UOB UNI$ balances, points history, legacy CSV import, backup, CSV export, and opt-in Telegram integration.
+The storage/UI/documentation revision is validated in release commit `45867c0`. The application is a server-rendered FastAPI service with SQLite persistence covering cards, tags, images, annual-fee recurrence and lifecycle events, waiver follow-ups, reminders, shared UOB UNI$ balances, points history, legacy CSV import, backup, CSV export, and opt-in Telegram integration.
 
 The reviewed product work is complete for the documented scope:
 
@@ -20,11 +20,11 @@ See [UI.md](UI.md) for durable UI decisions and acceptance checks. See [ADVERSAR
 
 ## Verification
 
-- [GitHub Actions run 35508712618](https://github.com/Exclad/credit-card-expiry-tracker/actions/runs/35508712618) passed both jobs: Python tests in 17 seconds and Compose smoke in 20 seconds.
+- [GitHub Actions run 35511364980](https://github.com/Exclad/credit-card-expiry-tracker/actions/runs/35511364980) passed both jobs: Python tests in 13 seconds and Compose smoke in 27 seconds.
 - The Compose smoke built and started the image, checked empty `/cards` and `/points`, verified the theme toggle, created a card through the CSRF-protected route, and verified persistence after restart.
 - The current local virtual environment reports 29 tests passing with two dependency deprecation warnings.
 - An isolated app on port 8653 was checked in a browser at 2560x1440: body text computed to 18px, assets used matching version query strings, both themes changed colors and accessible switch state, the light choice survived reload, no horizontal overflow was reported, and the console had no warnings or errors.
-- Docker is unavailable in this Windows workspace, so the revised Compose bind-mount path was not run locally. CI now exercises both the backwards-compatible named volume and an isolated host bind, including database and card-image persistence across restart.
+- Docker is unavailable in this Windows workspace, so the revised Compose bind-mount path was not run locally. The successful CI run verified both the backwards-compatible named volume and an isolated host bind, including database and card-image persistence across restart.
 - `pip-audit` reports no known vulnerabilities for the installed dependencies.
 
 ## Operational constraints
