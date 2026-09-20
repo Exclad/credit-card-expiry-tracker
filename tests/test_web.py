@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,6 +29,12 @@ def test_cards_page_renders_empty_portfolio(tmp_path):
         assert "Add your first card" in response.text
         assert '<html lang="en" data-theme="dark">' in response.text
         assert "Switch to light theme" in response.text
+        assert 'role="switch"' in response.text
+        assert 'aria-checked="true"' in response.text
+        css_version = re.search(r'/static/app\.css\?v=([0-9a-f]{12})', response.text)
+        js_version = re.search(r'/static/app\.js\?v=([0-9a-f]{12})', response.text)
+        assert css_version and js_version
+        assert css_version.group(1) == js_version.group(1)
 
 
 def test_sqlite_backup_is_consistent(tracker, db, tmp_path):

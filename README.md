@@ -15,7 +15,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8652
 ```
 
-Open <http://127.0.0.1:8652>. The default `DATA_DIR` is `./data`. Copy `.env.example` to `.env` only when you need to override settings. The header includes a Light mode/Dark mode toggle; the preference is saved in the browser. Telegram polling/reminders are opt-in with `START_BACKGROUND_JOBS=true`; one renewable SQLite lease coordinates workers sharing a database. A process crash after Telegram accepts a message but before completion is recorded can cause that message to be retried. The app has no login, so keep it on loopback or put it behind an authenticated reverse proxy.
+Open <http://127.0.0.1:8652>. The default `DATA_DIR` is `./data`. Copy `.env.example` to `.env` only when you need to override settings. The interface defaults to dark; the header switch persists light or dark in the browser. CSS and JavaScript URLs are content-versioned, but restart the local app after pulling UI changes so the new templates and asset version are loaded. Telegram polling/reminders are opt-in with `START_BACKGROUND_JOBS=true`; one renewable SQLite lease coordinates workers sharing a database. A process crash after Telegram accepts a message but before completion is recorded can cause that message to be retried. The app has no login, so keep it on loopback or put it behind an authenticated reverse proxy.
 
 Run the tests with:
 
@@ -36,7 +36,7 @@ docker compose up --build -d
 
 The default mapping is `127.0.0.1:8652:8000`, so the service is reachable only from the Docker host. Keep that binding when a reverse proxy runs on the same host. Change it to `8652:8000` only when trusted LAN access is intended. Set `APP_BASE_URL` to the externally visible HTTPS URL and `COOKIE_SECURE=true` behind HTTPS. There is no built-in user authentication.
 
-The named `tracker-data` volume stores `tracker.db` and `card_images`. Keep the same Compose project/Stack name and volume when redeploying. Back up both the database and image directory before upgrades or migration; a container replacement does not remove the named volume, but deleting or renaming the volume can lose data.
+`HOST_DATA_DIR` selects the Docker storage source mounted at `/data`. Its default, `tracker-data`, preserves the existing named volume. Set it to an absolute host path such as `/volume2/docker/credit-card-tracker` for NAS bind storage. Inside the container, `DATA_DIR=/data` and `CARD_IMAGE_DIR=/data/card_images`; do not put the host path in either variable. Cards, tags, fees, reminders, points, and import history live in `/data/tracker.db`; artwork lives in `/data/card_images`. Legacy CSV/JSON source files remain in the separate read-only `/import` mount. Changing `HOST_DATA_DIR` switches storage and does not copy existing data. Keep the Compose project/Stack name stable, and follow the migration procedure in [`komodo.md`](komodo.md) before switching an existing deployment. Back up both `tracker.db` and `card_images` before upgrades or migration.
 
 The `legacy-import` directory is mounted read-only at `/import`. It may contain `my_cards.csv`, `my_tags.json`, optional `card_images`, `spend_log.csv`, and `points_log.csv`. The Compose file points the legacy variables at `/import/my_cards.csv` and `/import/my_tags.json`; missing files are ignored. Import runs at startup and is hash-idempotent.
 

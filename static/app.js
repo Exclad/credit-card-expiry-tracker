@@ -2,14 +2,19 @@
   const root = document.documentElement;
   const themeToggle = document.querySelector('[data-theme-toggle]');
   const themeLabel = themeToggle?.querySelector('[data-theme-label]');
+  const themeIcon = themeToggle?.querySelector('[data-theme-icon]');
+  const themeColor = document.querySelector('[data-theme-color]');
   const setTheme = (theme, persist = true) => {
     const isDark = theme !== 'light';
     root.dataset.theme = isDark ? 'dark' : 'light';
+    root.style.colorScheme = isDark ? 'dark' : 'light';
     if (themeToggle) {
-      themeToggle.setAttribute('aria-pressed', String(isDark));
+      themeToggle.setAttribute('aria-checked', String(isDark));
       themeToggle.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
     }
-    if (themeLabel) themeLabel.textContent = isDark ? 'Light mode' : 'Dark mode';
+    if (themeLabel) themeLabel.textContent = isDark ? 'Dark theme' : 'Light theme';
+    if (themeIcon) themeIcon.textContent = isDark ? '☾' : '☼';
+    if (themeColor) themeColor.content = isDark ? '#091321' : '#f7f8f5';
     if (persist) {
       try { localStorage.setItem('card-ledger-theme', isDark ? 'dark' : 'light'); } catch (_) {}
     }

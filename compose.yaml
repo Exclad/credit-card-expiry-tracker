@@ -17,7 +17,7 @@ services:
       retries: 3
       start_period: 10s
     volumes:
-      - tracker-data:/data
+      - ${HOST_DATA_DIR:-tracker-data}:/data
       - ./legacy-import:/import:ro
 volumes:
   tracker-data:

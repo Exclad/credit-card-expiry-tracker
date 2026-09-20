@@ -96,3 +96,54 @@ jobs:
             sleep 2
           done
           grep -q 'CI Smoke Card' /tmp/card-ledger-after-restart.html
+
+          # Verify the opt-in host bind uses the same /data contract and persists
+          # both SQLite data and card images. The default named-volume case above
+          # remains the backwards-compatible path.
+          docker compose down -v --remove-orphans
+          export HOST_DATA_DIR="$(mktemp -d)"
+          mkdir -p "$HOST_DATA_DIR/card_images"
+          printf 'bind-image' > "$HOST_DATA_DIR/card_images/ci-bind.png"
+          docker compose up -d
+
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent --show-error http://127.0.0.1:8652/ > /tmp/card-ledger-bind.html; then
+              break
+            fi
+            if [ "$attempt" -eq 45 ]; then
+              echo 'Bind-mounted Card Ledger did not become ready' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+          test -f "$HOST_DATA_DIR/tracker.db"
+          test -f "$HOST_DATA_DIR/card_images/ci-bind.png"
+          test "$(curl --fail --silent --show-error http://127.0.0.1:8652/images/ci-bind.png)" = 'bind-image'
+
+          bind_cookie_jar=/tmp/card-ledger-bind-cookies.txt
+          curl --fail --silent --show-error --cookie-jar "$bind_cookie_jar" \
+            http://127.0.0.1:8652/ > /tmp/card-ledger-bind-form.html
+          bind_csrf_token=$(awk '$6 == "csrf_token" { print $7 }' "$bind_cookie_jar")
+          test -n "$bind_csrf_token"
+          bind_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cookie "$bind_cookie_jar" --cookie-jar "$bind_cookie_jar" \
+            --request POST http://127.0.0.1:8652/cards \
+            --data-urlencode "csrf_token=$bind_csrf_token" \
+            --data-urlencode 'bank=CI Bind Bank' \
+            --data-urlencode 'name=CI Bind Card' \
+            --data-urlencode 'annual_fee=1')
+          test "$bind_status" = 303
+
+          docker compose restart tracker
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-bind-after-restart.html; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo 'Bind-mounted Card Ledger did not recover after restart' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          grep -q 'CI Bind Card' /tmp/card-ledger-bind-after-restart.html

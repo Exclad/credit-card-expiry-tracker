@@ -1,4 +1,7 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap');
+/* Local system faces keep typography reliable on private/offline deployments. */
+@font-face { font-family: "DM Sans"; src: local("Segoe UI Variable Text"), local("Segoe UI"); font-style: normal; font-weight: 400 700; font-display: swap; }
+@font-face { font-family: Manrope; src: local("Segoe UI Variable Display"), local("Segoe UI"); font-style: normal; font-weight: 600 800; font-display: swap; }
+@font-face { font-family: "DM Mono"; src: local("Cascadia Mono"), local("Consolas"); font-style: normal; font-weight: 400 500; font-display: swap; }
 
 :root {
   --ink: #f1f5f6;
@@ -70,7 +73,7 @@ code, .mono { font-family: "DM Mono", ui-monospace, SFMono-Regular, Menlo, monos
 .primary-nav a { display: inline-flex; align-items: center; gap: 8px; padding: 0 15px; color: #aebac3; font-size: 13px; font-weight: 600; border-bottom: 2px solid transparent; transition: color .18s, border-color .18s; }
 .primary-nav a:hover, .primary-nav a.is-active { color: #fff; border-color: #dc956c; }.nav-icon { font-size: 17px; line-height: 1; color: #d4936b; }
 .topbar-meta { display: flex; align-items: center; gap: 8px; margin-left: auto; color: #97a7b3; font-size: 12px; white-space: nowrap; }.sync-dot { width: 7px; height: 7px; border-radius: 50%; background: #70c49c; box-shadow: 0 0 0 4px rgba(112,196,156,.14); }
-.theme-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 11px; border: 1px solid rgba(255,255,255,.18); border-radius: 99px; color: #d9e2e6; background: rgba(255,255,255,.06); font-size: 11px; font-weight: 700; white-space: nowrap; }.theme-toggle:hover { background: rgba(255,255,255,.12); }.theme-toggle-icon { color: #f0a178; font-size: 16px; line-height: 1; }
+.theme-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 11px; border: 1px solid rgba(255,255,255,.18); border-radius: 10px; color: #e8eef1; background: #172938; font-size: 16px; font-weight: 700; white-space: nowrap; transition: background .18s, border-color .18s; }.theme-toggle:hover { border-color: rgba(240,161,120,.52); background: #1d3344; }.theme-toggle-icon { width: 18px; color: #f0a178; font-size: 18px; line-height: 1; text-align: center; }.theme-toggle-track { position: relative; width: 30px; height: 17px; border-radius: 99px; background: #465d6c; }.theme-toggle-track span { position: absolute; top: 3px; left: 3px; width: 11px; height: 11px; border-radius: 50%; background: #f7fafb; transition: transform .18s; }.theme-toggle[aria-checked="true"] .theme-toggle-track { background: #c77650; }.theme-toggle[aria-checked="true"] .theme-toggle-track span { transform: translateX(13px); }
 .nav-toggle { display: none; border: 0; background: transparent; color: white; padding: 8px; }.nav-toggle span { display: block; width: 22px; height: 2px; margin: 4px; background: #fff; border-radius: 2px; }
 
 .main-container { width: min(1520px, 100%); flex: 1; margin: 0 auto; padding: 54px clamp(24px, 3.4vw, 52px) 76px; }
@@ -136,8 +139,8 @@ h1, h2, h3, p { margin-top: 0; }.page-hero h1 { max-width: 700px; margin: 0; col
 [data-theme="dark"] .tag { color: #9bd5d0; background: #18383a; }
 [data-theme="dark"] .tag-muted { color: var(--ink-muted); background: var(--paper-deep); }
 [data-theme="dark"] .history-table th { background: var(--paper-deep); }
-[data-theme="dark"] .theme-toggle { color: #f0a178; }
-[data-theme="light"] .theme-toggle { color: #e9eef0; }
+[data-theme="dark"] .theme-toggle,
+[data-theme="light"] .theme-toggle { color: #e8eef1; }
 
 @media (min-width: 1200px) {
   .card-grid { gap: 22px; }
@@ -150,7 +153,6 @@ h1, h2, h3, p { margin-top: 0; }.page-hero h1 { max-width: 700px; margin: 0; col
 [data-theme="light"] { --placeholder: #65747d; }
 body { font-size: 16px; }
 .primary-nav a,
-.theme-toggle,
 .topbar-meta,
 .button,
 .button-small,
@@ -219,7 +221,7 @@ textarea::placeholder { color: var(--placeholder); opacity: 1; }
   body { font-size: 18px; }
 }
 @media (max-width: 760px) {
-  .theme-toggle { width: 38px; padding: 0; justify-content: center; }
+  .theme-toggle { padding: 0 9px; justify-content: center; }
   .theme-toggle [data-theme-label] { overflow: hidden; width: 1px; height: 1px; position: absolute; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 

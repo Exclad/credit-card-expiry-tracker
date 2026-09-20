@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import hmac
 import secrets
@@ -52,6 +53,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates = Jinja2Templates(directory=ROOT / "templates")
     static = ROOT / "static"
     static.mkdir(exist_ok=True)
+    asset_version = hashlib.sha256(
+        b"".join((static / name).read_bytes() for name in ("app.css", "app.js"))
+    ).hexdigest()[:12]
     app.mount("/static", StaticFiles(directory=static), name="static")
 
     @app.exception_handler(ValueError)
@@ -78,7 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return datetime.now(cfg.timezone).date()
 
     def page(request: Request, template: str, **context):
-        return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, **context})
+        return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "asset_version": asset_version, **context})
 
     def image_options():
         return sorted(p.name for p in cfg.card_image_dir.iterdir() if p.is_file() and p.suffix.lower() in {".png",".jpg",".jpeg",".webp"})
