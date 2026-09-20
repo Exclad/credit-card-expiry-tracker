@@ -1,16 +1,13 @@
-# Personal data file - DO NOT COMMIT
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+*.db
+*.sqlite
+*.sqlite3
+backups/
+legacy-import/
 my_cards.csv
 my_tags.json
-
-# Python cache files
-__pycache__/
-*.pyc
-
-# Streamlit config (good practice)
 .streamlit/
-
-# env file
-.env
-
-#backup
-backups/

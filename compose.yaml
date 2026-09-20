@@ -1,0 +1,23 @@
+services:
+  tracker:
+    build: .
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      DATA_DIR: /data
+      CARD_IMAGE_DIR: /data/card_images
+      LEGACY_CARDS_FILE: /import/my_cards.csv
+      LEGACY_TAGS_FILE: /import/my_tags.json
+    ports:
+      - "127.0.0.1:8652:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    volumes:
+      - tracker-data:/data
+      - ./legacy-import:/import:ro
+volumes:
+  tracker-data:

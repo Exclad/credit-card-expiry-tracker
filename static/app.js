@@ -1,0 +1,101 @@
+(() => {
+  const root = document.documentElement;
+  const themeToggle = document.querySelector('[data-theme-toggle]');
+  const themeLabel = themeToggle?.querySelector('[data-theme-label]');
+  const setTheme = (theme, persist = true) => {
+    const isDark = theme !== 'light';
+    root.dataset.theme = isDark ? 'dark' : 'light';
+    if (themeToggle) {
+      themeToggle.setAttribute('aria-pressed', String(isDark));
+      themeToggle.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+    }
+    if (themeLabel) themeLabel.textContent = isDark ? 'Light mode' : 'Dark mode';
+    if (persist) {
+      try { localStorage.setItem('card-ledger-theme', isDark ? 'dark' : 'light'); } catch (_) {}
+    }
+  };
+  setTheme(root.dataset.theme || 'dark', false);
+  themeToggle?.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'));
+
+  const navToggle = document.querySelector('[data-nav-toggle]');
+  const nav = document.querySelector('#primary-nav');
+  if (navToggle && nav) {
+    navToggle.addEventListener('click', () => {
+      const open = nav.classList.toggle('is-open');
+      navToggle.setAttribute('aria-expanded', String(open));
+    });
+    document.addEventListener('click', (event) => {
+      if (nav.classList.contains('is-open') && !nav.contains(event.target) && !navToggle.contains(event.target)) {
+        nav.classList.remove('is-open');
+        navToggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('[data-dismiss]').forEach((button) => {
+    button.addEventListener('click', () => button.closest('.flash')?.remove());
+  });
+
+  document.querySelectorAll('[data-confirm]').forEach((button) => {
+    button.addEventListener('click', (event) => {
+      if (!window.confirm(button.dataset.confirm)) event.preventDefault();
+    });
+  });
+
+  const imageInput = document.querySelector('input[name="image_filename"]');
+  const imagePreview = document.querySelector('#card-preview-image');
+  const imageFallback = document.querySelector('#card-preview-fallback');
+  const nameInput = document.querySelector('input[name="name"]');
+  const bankInput = document.querySelector('input[name="bank"]');
+  const last4Input = document.querySelector('input[name="last4"]');
+  const previewName = document.querySelector('#card-preview-name');
+  const previewBank = document.querySelector('#card-preview-bank');
+  const previewLast4 = document.querySelector('#card-preview-last4');
+  const updateImagePreview = (filename) => {
+    const value = filename.trim();
+    if (imagePreview) {
+      imagePreview.hidden = !value;
+      if (value) imagePreview.src = `/images/${encodeURIComponent(value)}`;
+    }
+    if (imageFallback) imageFallback.hidden = Boolean(value);
+  };
+  if (imageInput) {
+    updateImagePreview(imageInput.value || '');
+    imageInput.addEventListener('input', () => updateImagePreview(imageInput.value || ''));
+  }
+  document.querySelectorAll('[data-image-choice]').forEach((choice) => {
+    choice.addEventListener('change', () => {
+      if (!choice.checked) return;
+       const filename = choice.dataset.imageChoice || '';
+       if (imageInput) imageInput.value = filename;
+       updateImagePreview(filename);
+    });
+  });
+  if (nameInput && previewName) nameInput.addEventListener('input', () => { previewName.textContent = nameInput.value || 'Your card'; });
+  if (bankInput && previewBank) bankInput.addEventListener('input', () => { previewBank.textContent = bankInput.value || 'Issuer'; });
+  if (last4Input && previewLast4) last4Input.addEventListener('input', () => { previewLast4.textContent = last4Input.value ? `•••• ${last4Input.value}` : '•••• ••••'; });
+
+  document.querySelectorAll('[data-account-select]').forEach((link) => {
+    link.addEventListener('click', () => {
+      const input = document.querySelector('input[name="account_name"]');
+      if (input) { input.value = link.dataset.accountSelect || ''; input.focus(); }
+    });
+  });
+
+  const localDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  document.querySelectorAll('time.js-local-datetime').forEach((time) => {
+    const value = time.getAttribute('datetime');
+    const parsed = value ? new Date(value) : null;
+    if (!parsed || Number.isNaN(parsed.getTime())) return;
+    time.textContent = localDate.format(parsed);
+    time.title = parsed.toISOString();
+  });
+
+  const feePanel = document.querySelector('.fee-panel');
+  const feeStatus = feePanel?.querySelector('.status-pill')?.textContent.trim().toLowerCase();
+  const feeActions = feePanel?.querySelector('.fee-actions');
+  if (feeActions && (feeStatus === 'waived' || feeStatus === 'paid')) feeActions.hidden = true;
+  feeActions?.querySelectorAll('button').forEach((button) => {
+    if (button.textContent.trim().toLowerCase() === 'request waiver') button.textContent = 'Record waiver request';
+  });
+})();

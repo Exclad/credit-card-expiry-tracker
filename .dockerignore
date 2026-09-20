@@ -1,0 +1,14 @@
+.git
+.gitignore
+.env
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+tests
+data
+docs
+legacy-import
+*.db
+*.sqlite
+*.sqlite3

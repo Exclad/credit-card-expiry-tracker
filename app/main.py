@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import csv
+import io
+import hmac
+import secrets
+import asyncio
+import uuid
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException, Request
+from starlette.background import BackgroundTask
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .config import Settings, load_settings
+from .db import Database
+from .lease import BackgroundLease
+from .services import Tracker, import_legacy
+from .telegram import BotHandler, TelegramClient
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or load_settings()
+    db = Database(cfg.database_path)
+    tracker = Tracker(db, cfg.timezone)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        cfg.card_image_dir.mkdir(parents=True, exist_ok=True)
+        db.migrate()
+        if cfg.legacy_cards_file or cfg.legacy_tags_file:
+            import_legacy(db, cfg.legacy_cards_file, cfg.legacy_tags_file, cfg.legacy_cards_file.parent / "card_images" if cfg.legacy_cards_file else None, cfg.card_image_dir)
+        task = asyncio.create_task(background_loop(cfg,tracker)) if cfg.start_background_jobs else None
+        try: yield
+        finally:
+            if task:
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
+
+    app = FastAPI(title="Card Ledger", lifespan=lifespan)
+    app.state.settings, app.state.db, app.state.tracker = cfg, db, tracker
+    templates = Jinja2Templates(directory=ROOT / "templates")
+    static = ROOT / "static"
+    static.mkdir(exist_ok=True)
+    app.mount("/static", StaticFiles(directory=static), name="static")
+
+    @app.exception_handler(ValueError)
+    async def invalid_input(_request: Request, exc: ValueError):
+        return JSONResponse({"detail":str(exc)},status_code=422)
+
+    @app.middleware("http")
+    async def csrf_cookie(request: Request, call_next):
+        token = request.cookies.get("csrf_token") or secrets.token_urlsafe(32)
+        request.state.csrf_token = token
+        response = await call_next(request)
+        if "csrf_token" not in request.cookies:
+            response.set_cookie("csrf_token", token, secure=cfg.cookie_secure, httponly=True, samesite="strict")
+        return response
+
+    async def protected_form(request: Request):
+        form = await request.form()
+        submitted, cookie = str(form.get("csrf_token") or ""), str(request.cookies.get("csrf_token") or "")
+        if not submitted or not cookie or not hmac.compare_digest(submitted,cookie):
+            raise HTTPException(403, "Invalid CSRF token")
+        return form
+
+    def local_today() -> date:
+        return datetime.now(cfg.timezone).date()
+
+    def page(request: Request, template: str, **context):
+        return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, **context})
+
+    def image_options():
+        return sorted(p.name for p in cfg.card_image_dir.iterdir() if p.is_file() and p.suffix.lower() in {".png",".jpg",".jpeg",".webp"})
+
+    def validate_image(values: dict):
+        filename=values.get("image_filename") or ""
+        if filename and (filename != Path(filename).name or filename not in image_options()): raise ValueError("Select an available card image")
+
+    def local_return_to(value: object, default: str = "/") -> str:
+        target = str(value or default)
+        parsed = urlsplit(target)
+        if not target.startswith("/") or target.startswith("//") or "\\" in target or parsed.scheme or parsed.netloc:
+            return default
+        return target
+
+    @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request, tag: str | None = None, q: str | None = None, view: str | None = None):
+        cards = tracker.list_cards(tag, q)
+        with db.connect() as conn:
+            tags = conn.execute("SELECT name FROM tags ORDER BY name").fetchall()
+            upcoming = conn.execute("SELECT f.*,c.bank,c.name FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.status IN ('upcoming','charged','waiver_requested') ORDER BY f.occurrence_date LIMIT 8").fetchall()
+            missing_fee_date_count = conn.execute("SELECT count(*) FROM cards WHERE fee_anchor_date IS NULL AND cancelled_on IS NULL").fetchone()[0]
+        accounts, _ = tracker.points_dashboard()
+        if view == "cards": return page(request,"cards.html",cards=cards,tags=tags,selected_tag=tag,query=q or "")
+        return page(request, "dashboard.html", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
+
+    @app.get("/cards",response_class=HTMLResponse)
+    def cards_page(request: Request,tag: str | None=None,q: str | None=None):
+        cards=tracker.list_cards(tag,q)
+        with db.connect() as conn: tags=conn.execute("SELECT name FROM tags ORDER BY name").fetchall()
+        return page(request,"cards.html",cards=cards,tags=tags,selected_tag=tag,query=q or "")
+
+    @app.get("/cards/new", response_class=HTMLResponse)
+    def new_card(request: Request):
+        return page(request, "card_form.html", card=None, card_tags="", errors={}, image_options=image_options())
+
+    @app.post("/cards")
+    async def create_card(request: Request):
+        values = dict(await protected_form(request))
+        validate_image(values)
+        if not values.get("bank") or not values.get("name"):
+            raise HTTPException(422, "Bank and card name are required")
+        card_id = tracker.save_card(values)
+        tracker.ensure_fee_cycle(card_id, local_today())
+        return RedirectResponse(f"/cards/{card_id}", 303)
+
+    @app.get("/cards/{card_id}", response_class=HTMLResponse)
+    def card_detail(request: Request, card_id: str):
+        detail = tracker.get_card(card_id)
+        if not detail: raise HTTPException(404)
+        return page(request, "card_detail.html", **detail)
+
+    @app.get("/cards/{card_id}/edit", response_class=HTMLResponse)
+    def edit_card(request: Request, card_id: str):
+        detail = tracker.get_card(card_id)
+        if not detail: raise HTTPException(404)
+        return page(request, "card_form.html", card=detail["card"], card_tags=", ".join(detail["tags"]), errors={}, image_options=image_options())
+
+    @app.post("/cards/{card_id}")
+    async def update_card(request: Request, card_id: str):
+        if not tracker.get_card(card_id): raise HTTPException(404)
+        values=dict(await protected_form(request)); validate_image(values); tracker.save_card(values, card_id)
+        tracker.ensure_fee_cycle(card_id, local_today())
+        return RedirectResponse(f"/cards/{card_id}", 303)
+
+    @app.post("/cards/{card_id}/delete")
+    async def delete_card(request: Request, card_id: str):
+        await protected_form(request)
+        if not tracker.delete_card(card_id): raise HTTPException(404)
+        return RedirectResponse("/", 303)
+
+    @app.post("/fee-cycles/{cycle_id}/status")
+    async def fee_status(request: Request, cycle_id: int):
+        form = await protected_form(request)
+        status = str(form.get("status") or "")
+        if not status:
+            raise HTTPException(422, "Fee status is required")
+        try:
+            happened_on = date.fromisoformat(str(form.get("happened_on") or local_today()))
+            next_follow_up = date.fromisoformat(str(form["next_follow_up_on"])) if form.get("next_follow_up_on") else None
+        except (KeyError, ValueError):
+            raise HTTPException(422, "Invalid fee date")
+        try:
+            tracker.transition_fee(cycle_id, status, happened_on, str(form.get("note") or ""), str(form.get("idempotency_key") or "") or None, next_follow_up, form.get("amount"))
+        except KeyError:
+            raise HTTPException(404, "Fee cycle not found")
+        return RedirectResponse(local_return_to(form.get("return_to")), 303)
+
+    @app.post("/fee-cycles/{cycle_id}/snooze")
+    async def fee_snooze(request: Request, cycle_id: int):
+        form = await protected_form(request)
+        try:
+            until = date.fromisoformat(str(form.get("until") or ""))
+        except ValueError:
+            raise HTTPException(422, "A valid snooze date is required")
+        tracker.snooze_fee(cycle_id, until)
+        return RedirectResponse(local_return_to(form.get("return_to")), 303)
+
+    @app.get("/points", response_class=HTMLResponse)
+    def points(request: Request):
+        accounts, history = tracker.points_dashboard()
+        with db.connect() as conn:
+            unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
+        return page(request, "points.html", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count)
+
+    @app.post("/points")
+    async def points_add(request: Request):
+        form = await protected_form(request)
+        account_name = str(form.get("account_name") or "").strip()
+        if not account_name:
+            raise HTTPException(422, "Points account name is required")
+        try:
+            balance = int(str(form.get("balance") or "").replace(",", ""))
+        except ValueError:
+            raise HTTPException(422, "Points balance must be a whole number")
+        tracker.record_points(account_name, balance, "web", note=str(form.get("note") or ""), cause=str(form.get("cause") or "") or None)
+        return RedirectResponse("/points", 303)
+
+    @app.get("/images/{filename}")
+    def image(filename: str):
+        root = cfg.card_image_dir.resolve(); target = (root / Path(filename).name).resolve()
+        if root not in target.parents or not target.is_file(): raise HTTPException(404)
+        return FileResponse(target)
+
+    @app.get("/export/cards.csv")
+    def export_cards():
+        rows = tracker.list_cards(); output = io.StringIO(); writer = csv.writer(output)
+        writer.writerow(["id","bank","name","annual_fee","fee_anchor_date","fee_month","tags"])
+        for row in rows: writer.writerow([row["id"],row["bank"],row["name"],f'{row["annual_fee_cents"]/100:.2f}',row["fee_anchor_date"] or "",row["fee_month"] or "",row["tags"] or ""])
+        return Response(output.getvalue(), media_type="text/csv", headers={"Content-Disposition":"attachment; filename=cards.csv"})
+
+    @app.get("/backup/tracker.db")
+    def backup_database():
+        target=cfg.data_dir/"backups"/f"tracker-{uuid.uuid4().hex}.db"
+        db.backup(target)
+        def cleanup() -> None:
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+        return FileResponse(target,media_type="application/vnd.sqlite3",filename=f"card-keeper-{local_today().isoformat()}.db",background=BackgroundTask(cleanup))
+
+    @app.post("/telegram/webhook")
+    async def telegram_webhook(request: Request):
+        if not cfg.telegram_bot_token or not cfg.telegram_webhook_secret: raise HTTPException(404)
+        if not hmac.compare_digest(request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""),cfg.telegram_webhook_secret): raise HTTPException(403)
+        update = await request.json()
+        client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
+        try: BotHandler(tracker,client).handle(update)
+        except PermissionError: raise HTTPException(403)
+        return {"ok": True}
+
+    return app
+
+
+async def background_loop(cfg: Settings, tracker: Tracker) -> None:
+    """Single-process polling and reminders; deployment must run one app worker."""
+    if not cfg.telegram_bot_token or not cfg.telegram_chat_ids: return
+    with BackgroundLease(tracker.db) as lease:
+        if lease is None: return
+        client=TelegramClient(cfg.telegram_bot_token,cfg.telegram_chat_ids); handler=BotHandler(tracker,client)
+        while lease.held:
+            try:
+                def read_offset() -> int:
+                    with tracker.db.connect() as conn:
+                        row=conn.execute("SELECT value FROM app_state WHERE key='telegram_offset'").fetchone()
+                        return int(row[0]) if row else 0
+
+                offset = await _run_blocking(read_offset)
+                updates = await _run_blocking(client.get_updates, offset)
+
+                def process_batch() -> None:
+                    next_offset = offset
+                    for update in updates:
+                        try: handler.handle(update)
+                        except PermissionError: pass
+                        next_offset=max(next_offset,int(update.get("update_id",0))+1)
+                        with tracker.db.connect() as conn: conn.execute("INSERT INTO app_state(key,value) VALUES('telegram_offset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(next_offset),))
+                    today=datetime.now(cfg.timezone).date(); tracker.schedule_reminders(today)
+                    tracker.deliver_due(today,lambda text:[client.send(chat,text) for chat in cfg.telegram_chat_ids])
+
+                await _run_blocking(process_batch)
+            except Exception: await asyncio.sleep(5)
+
+
+async def _run_blocking(function, *args):
+    """Run sync work without blocking the loop or abandoning it on cancellation."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await task
+        except Exception:
+            pass
+        raise
+
+
+app = create_app()

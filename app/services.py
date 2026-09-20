@@ -1,0 +1,359 @@
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import shutil
+import re
+import uuid
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+from .db import Database
+from .domain import FEE_STATUSES, classify_points_delta, next_annual_fee, parse_money
+
+
+def now_iso(tz: ZoneInfo) -> str:
+    return datetime.now(tz).isoformat(timespec="seconds")
+
+
+_SQLITE_MAX_INTEGER = 2**63 - 1
+
+
+def _optional_int(value, label: str, minimum: int, maximum: int) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        parsed = int(str(value))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be a whole number") from exc
+    if not minimum <= parsed <= maximum:
+        raise ValueError(f"{label} is out of range")
+    return parsed
+
+
+class Tracker:
+    def __init__(self, db: Database, timezone: ZoneInfo | None = None):
+        self.db = db
+        self.timezone = timezone or ZoneInfo("Asia/Singapore")
+
+    def list_cards(self, tag: str | None = None, query: str | None = None):
+        sql = "SELECT DISTINCT c.*, group_concat(t.name, ', ') tags FROM cards c LEFT JOIN card_tags ct ON ct.card_id=c.id LEFT JOIN tags t ON t.id=ct.tag_id"
+        args: list[object] = []
+        where = []
+        if tag:
+            where.append("EXISTS(SELECT 1 FROM card_tags x JOIN tags xt ON xt.id=x.tag_id WHERE x.card_id=c.id AND xt.name=?)")
+            args.append(tag)
+        if query:
+            where.append("(c.bank LIKE ? OR c.name LIKE ? OR c.notes LIKE ?)")
+            args.extend([f"%{query}%"] * 3)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " GROUP BY c.id ORDER BY c.bank,c.name"
+        with self.db.connect() as conn:
+            return conn.execute(sql, args).fetchall()
+
+    def get_card(self, card_id: str):
+        with self.db.connect() as conn:
+            card = conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
+            if not card:
+                return None
+            tags = [r[0] for r in conn.execute("SELECT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id WHERE ct.card_id=? ORDER BY t.name", (card_id,))]
+            cycles = conn.execute("SELECT * FROM fee_cycles WHERE card_id=? ORDER BY occurrence_date DESC", (card_id,)).fetchall()
+            events = conn.execute("SELECT e.* FROM fee_events e JOIN fee_cycles f ON f.id=e.cycle_id WHERE f.card_id=? ORDER BY e.happened_on DESC,e.id DESC", (card_id,)).fetchall()
+            spend = conn.execute("SELECT * FROM spend_entries WHERE card_id=? ORDER BY spent_on DESC,id DESC", (card_id,)).fetchall()
+            bonus = conn.execute("SELECT * FROM welcome_bonuses WHERE card_id=?", (card_id,)).fetchone()
+            return {"card": card, "tags": tags, "cycles": cycles, "events": events, "spend": spend, "bonus": bonus}
+
+    def save_card(self, values: dict, card_id: str | None = None) -> str:
+        card_id = card_id or uuid.uuid4().hex
+        stamp = now_iso(self.timezone)
+        fee_amount = parse_money(values.get("annual_fee"))
+        if fee_amount < 0 or fee_amount * 100 > _SQLITE_MAX_INTEGER:
+            raise ValueError("Annual fee must be a non-negative amount")
+        fee = int(fee_amount * 100)
+        bank, name = values.get("bank", "").strip(), values.get("name", "").strip()
+        if not bank or not name or len(bank) > 100 or len(name) > 150:
+            raise ValueError("Bank and card name are required and must be reasonably sized")
+        anchor = values.get("fee_anchor_date") or None
+        if anchor: date.fromisoformat(anchor)
+        last4 = values.get("last4") or None
+        if last4 and not re.fullmatch(r"\d{4}", last4): raise ValueError("Last four digits must contain exactly four digits")
+        fee_month = _optional_int(values.get("fee_month"), "Fee month", 1, 12)
+        if fee_month is None and anchor:
+            fee_month = date.fromisoformat(anchor).month
+        expiry_month = _optional_int(values.get("expiry_month"), "Expiry month", 1, 12)
+        expiry_year = _optional_int(values.get("expiry_year"), "Expiry year", 1, 9999)
+        cancelled_on = values.get("cancelled_on") or None
+        if cancelled_on:
+            date.fromisoformat(cancelled_on)
+        image_filename = values.get("image_filename") or None
+        if image_filename and Path(image_filename).name != image_filename:
+            raise ValueError("Card image must be a filename")
+        tags = [x.strip() for x in values.get("tags", "").split(",") if x.strip()]
+        with self.db.connect() as conn:
+            conn.execute("""INSERT INTO cards(id,bank,name,annual_fee_cents,fee_anchor_date,fee_month,expiry_month,expiry_year,image_filename,notes,last4,cancelled_on,created_at,updated_at)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET bank=excluded.bank,name=excluded.name,annual_fee_cents=excluded.annual_fee_cents,fee_anchor_date=excluded.fee_anchor_date,fee_month=excluded.fee_month,expiry_month=excluded.expiry_month,expiry_year=excluded.expiry_year,image_filename=excluded.image_filename,notes=excluded.notes,last4=excluded.last4,cancelled_on=excluded.cancelled_on,updated_at=excluded.updated_at""",
+              (card_id, bank, name, fee, anchor, fee_month, expiry_month, expiry_year, image_filename, values.get("notes", ""), last4, cancelled_on, stamp, stamp))
+            conn.execute("DELETE FROM card_tags WHERE card_id=?", (card_id,))
+            for tag in tags:
+                conn.execute("INSERT OR IGNORE INTO tags(name) VALUES(?)", (tag,))
+                conn.execute("INSERT INTO card_tags(card_id,tag_id) SELECT ?,id FROM tags WHERE name=?", (card_id, tag))
+        return card_id
+
+    def delete_card(self, card_id: str) -> bool:
+        with self.db.connect() as conn:
+            return conn.execute("UPDATE cards SET cancelled_on=?,updated_at=? WHERE id=?", (datetime.now(self.timezone).date().isoformat(),now_iso(self.timezone),card_id)).rowcount == 1
+
+    def ensure_fee_cycle(self, card_id: str, today: date):
+        with self.db.connect() as conn:
+            card = conn.execute("SELECT fee_anchor_date FROM cards WHERE id=?", (card_id,)).fetchone()
+            if not card or not card[0]:
+                return None
+            occurrence = next_annual_fee(date.fromisoformat(card[0]), today).isoformat()
+            conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card_id, occurrence))
+            return conn.execute("SELECT * FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card_id, occurrence)).fetchone()
+
+    def transition_fee(self, cycle_id: int, status: str, happened_on: date, note: str = "", idempotency_key: str | None = None, next_follow_up_on: date | None = None, amount=None):
+        if status not in FEE_STATUSES:
+            raise ValueError("Invalid fee status")
+        key = idempotency_key or f"web:{cycle_id}:{status}:{happened_on.isoformat()}"
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            cycle = conn.execute("SELECT * FROM fee_cycles WHERE id=?", (cycle_id,)).fetchone()
+            if not cycle:
+                raise KeyError("Fee cycle not found")
+            if conn.execute("SELECT 1 FROM fee_events WHERE idempotency_key=?",(key,)).fetchone(): return False
+            allowed={"upcoming":{"charged","waiver_requested","waived","paid"},"charged":{"waiver_requested","waived","paid"},"waiver_requested":{"waived","paid"},"waived":set(),"paid":set()}
+            if status not in allowed[cycle["status"]]: raise ValueError(f"Cannot change a {cycle['status'].replace('_',' ')} fee to {status.replace('_',' ')}")
+            amount_cents = None
+            if amount not in (None, ""):
+                amount_value = parse_money(amount)
+                if amount_value < 0 or amount_value * 100 > _SQLITE_MAX_INTEGER:
+                    raise ValueError("Fee amount must be a non-negative amount")
+                amount_cents = int(amount_value * 100)
+            inserted = conn.execute("INSERT OR IGNORE INTO fee_events(cycle_id,status,happened_on,amount_cents,note,idempotency_key) VALUES(?,?,?,?,?,?)", (cycle_id,status,happened_on.isoformat(),amount_cents,note,key)).rowcount
+            if inserted:
+                follow = next_follow_up_on
+                if status == "waiver_requested" and follow is None:
+                    follow = happened_on + timedelta(days=7)
+                conn.execute("UPDATE fee_cycles SET status=?,charged_amount_cents=COALESCE(?,charged_amount_cents),next_follow_up_on=?,snoozed_until=NULL WHERE id=?", (status,amount_cents,follow.isoformat() if follow else None,cycle_id))
+            return bool(inserted)
+
+    def snooze_fee(self, cycle_id: int, until: date):
+        with self.db.connect() as conn:
+            conn.execute("UPDATE fee_cycles SET snoozed_until=? WHERE id=?", (until.isoformat(), cycle_id))
+
+    def record_points(self, account_name: str, balance: int, source: str, recorded_at: datetime | None = None, note: str = "", idempotency_key: str | None = None, cause: str | None = None):
+        recorded_at = recorded_at or datetime.now(self.timezone)
+        account_name = account_name.strip()
+        if not account_name or len(account_name) > 200:
+            raise ValueError("Points account name is required and must be reasonably sized")
+        if not isinstance(balance, int) or isinstance(balance, bool) or not 0 <= balance <= _SQLITE_MAX_INTEGER:
+            raise ValueError("Points balance must be a non-negative whole number")
+        if not source or len(source) > 100:
+            raise ValueError("Points source is invalid")
+        account_name = "UOB UNI$" if account_name.casefold() in {"uni$", "uob uni$"} else account_name
+        with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pool_type="shared" if account_name == "UOB UNI$" else "generic"
+            conn.execute("INSERT OR IGNORE INTO points_accounts(name,pool_type) VALUES(?,?)", (account_name,pool_type))
+            if account_name == "UOB UNI$": conn.execute("UPDATE points_accounts SET pool_type='shared' WHERE name=?",(account_name,))
+            account = conn.execute("SELECT id FROM points_accounts WHERE name=?", (account_name,)).fetchone()
+            previous = conn.execute("SELECT balance FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC,id DESC LIMIT 1", (account[0],)).fetchone()
+            previous_balance = previous[0] if previous else None
+            classification = classify_points_delta(previous_balance, balance)
+            delta = None if previous_balance is None else balance - previous_balance
+            key = idempotency_key or f"web:{uuid.uuid4().hex}"
+            allowed_causes = {None,"redemption","expiry","adjustment","unexplained","earning"}
+            if cause not in allowed_causes: raise ValueError("Invalid points cause")
+            inserted = conn.execute("INSERT OR IGNORE INTO points_entries(account_id,balance,delta,classification,cause,recorded_at,source,note,idempotency_key) VALUES(?,?,?,?,?,?,?,?,?)", (account[0],balance,delta,classification,cause,recorded_at.isoformat(timespec="seconds"),source,note,key)).rowcount
+            return {"inserted": bool(inserted), "delta": delta, "classification": classification}
+
+    def ensure_points_account(self, name: str, pool_type: str = "generic", card_ids: tuple[str, ...] = ()) -> int:
+        """Create one reward pool. UNI$ is always one shared UOB-wide pool."""
+        canonical = name.strip()
+        if not canonical or len(canonical) > 200:
+            raise ValueError("Points account name is required and must be reasonably sized")
+        canonical = "UOB UNI$" if canonical.casefold() in {"uni$", "uob uni$"} else canonical
+        if pool_type not in {"generic", "shared"}:
+            raise ValueError("Invalid points pool type")
+        effective_type = "shared" if canonical == "UOB UNI$" else pool_type
+        with self.db.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO points_accounts(name,pool_type) VALUES(?,?)", (canonical,effective_type))
+            account_id = conn.execute("SELECT id FROM points_accounts WHERE name=?", (canonical,)).fetchone()[0]
+            for card_id in card_ids:
+                conn.execute("INSERT OR IGNORE INTO card_points_accounts(card_id,account_id) VALUES(?,?)", (card_id,account_id))
+            return account_id
+
+    def points_dashboard(self):
+        with self.db.connect() as conn:
+            accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY recorded_at DESC,id DESC LIMIT 1) ORDER BY a.name""").fetchall()
+            history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY recorded_at DESC,e.id DESC LIMIT 100").fetchall()
+            return accounts, history
+
+    def schedule_reminders(self, today: date, lead_days=(30, 14, 7)) -> int:
+        made = 0
+        with self.db.connect() as conn:
+            cards = conn.execute("SELECT id,fee_anchor_date FROM cards WHERE fee_anchor_date IS NOT NULL AND cancelled_on IS NULL").fetchall()
+            for card in cards:
+                occurrence = next_annual_fee(date.fromisoformat(card[1]), today)
+                conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card[0], occurrence.isoformat()))
+                cycle = conn.execute("SELECT id FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card[0], occurrence.isoformat())).fetchone()
+                for lead in lead_days:
+                    due = occurrence - timedelta(days=lead)
+                    key = f"fee:{cycle[0]}:lead:{lead}"
+                    made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('fee_lead','fee_cycle',?,?,?)", (str(cycle[0]),due.isoformat(),key)).rowcount
+            for cycle in conn.execute("SELECT id,next_follow_up_on FROM fee_cycles WHERE status='waiver_requested' AND next_follow_up_on IS NOT NULL"):
+                key = f"waiver:{cycle[0]}:{cycle[1]}"
+                made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
+            for account in conn.execute("SELECT id,stale_after_days FROM points_accounts"):
+                latest = conn.execute("SELECT date(recorded_at) FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC LIMIT 1", (account[0],)).fetchone()
+                if latest:
+                    due = date.fromisoformat(latest[0]) + timedelta(days=account[1])
+                    key = f"points:{account[0]}:{due.isoformat()}"
+                    made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
+        return made
+
+    def deliver_due(self, today: date, send: Callable[[str], None]) -> int:
+        sent = 0
+        with self.db.connect() as conn:
+            rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
+              WHERE r.sent_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
+        latest_lead = {}
+        for row in rows:
+            if row["kind"] == "fee_lead": latest_lead[row["entity_id"]] = row["id"]
+        with self.db.connect() as conn:
+            for row in rows:
+                if row["kind"] == "fee_lead" and latest_lead[row["entity_id"]] != row["id"]:
+                    conn.execute("UPDATE reminders SET sent_at=?,last_error='superseded by later threshold' WHERE id=?",(now_iso(self.timezone),row["id"]))
+        rows = [row for row in rows if row["kind"] != "fee_lead" or latest_lead[row["entity_id"]] == row["id"]]
+        for row in rows:
+            try:
+                with self.db.connect() as conn:
+                    if row["entity_type"] == "fee_cycle":
+                        item = conn.execute("SELECT c.bank,c.name,f.occurrence_date,f.status,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?",(row["entity_id"],)).fetchone()
+                        action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
+                        message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
+                    else:
+                        item = conn.execute("SELECT name FROM points_accounts WHERE id=?",(row["entity_id"],)).fetchone()
+                        message = f"{item['name']}: balance check due {row['due_on']}"
+                send(message)
+                with self.db.connect() as conn:
+                    conn.execute("UPDATE reminders SET sent_at=?,attempts=attempts+1,last_error=NULL WHERE id=?", (now_iso(self.timezone),row["id"]))
+                    if row["kind"] == "waiver_followup":
+                        cycle = conn.execute("SELECT status FROM fee_cycles WHERE id=?", (row["entity_id"],)).fetchone()
+                        if cycle and cycle[0] == "waiver_requested":
+                            next_due = date.fromisoformat(row["due_on"]) + timedelta(days=7)
+                            conn.execute("UPDATE fee_cycles SET next_follow_up_on=? WHERE id=?", (next_due.isoformat(),row["entity_id"]))
+                            conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (row["entity_id"],next_due.isoformat(),f"waiver:{row['entity_id']}:{next_due.isoformat()}"))
+                sent += 1
+            except Exception as exc:
+                retry = datetime.now(self.timezone) + timedelta(minutes=min(60, 2 ** min(row["attempts"], 5)))
+                with self.db.connect() as conn:
+                    conn.execute("UPDATE reminders SET attempts=attempts+1,last_error=?,next_attempt_at=? WHERE id=?", (str(exc)[:500],retry.isoformat(timespec="seconds"),row["id"]))
+        return sent
+
+
+def import_legacy(db: Database, cards_file: Path | None, tags_file: Path | None, source_images: Path | None, target_images: Path) -> dict[str, int]:
+    counts = {"cards": 0, "tags": 0, "images": 0, "spend": 0, "points": 0, "skipped": 0}
+    tracker = Tracker(db)
+    if source_images and source_images.is_dir():
+        source_root,target_root=source_images.resolve(),target_images.resolve(); target_root.mkdir(parents=True,exist_ok=True)
+        for source in source_root.iterdir():
+            if source.is_file() and source.suffix.lower() in {".png",".jpg",".jpeg",".webp"} and source_root in source.resolve().parents:
+                target=(target_root/source.name).resolve()
+                if target_root in target.parents and not target.exists(): shutil.copy2(source,target); counts["images"] += 1
+    if tags_file and tags_file.is_file():
+        digest = hashlib.sha256(tags_file.read_bytes()).hexdigest()
+        with db.connect() as conn:
+            if conn.execute("SELECT 1 FROM import_runs WHERE source_type='tags' AND source_key=? AND source_hash=?", (tags_file.name,digest)).fetchone():
+                counts["skipped"] += 1
+            else:
+                for tag in json.loads(tags_file.read_text(encoding="utf-8")):
+                    counts["tags"] += conn.execute("INSERT OR IGNORE INTO tags(name) VALUES(?)", (str(tag).strip(),)).rowcount
+                conn.execute("INSERT INTO import_runs(source_type,source_key,source_hash) VALUES('tags',?,?)", (tags_file.name,digest))
+    if not cards_file or not cards_file.is_file():
+        return counts
+    digest = hashlib.sha256(cards_file.read_bytes()).hexdigest()
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM import_runs WHERE source_type='cards' AND source_key=? AND source_hash=?", (cards_file.name,digest)).fetchone():
+            counts["skipped"] += 1
+            return counts
+    with cards_file.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            expiry = (row.get("Card Expiry (MM/YY)") or "").split("/")
+            exact_anchor = row.get("Annual Fee Date") or None
+            month_name = row.get("Month of Annual Fee") or ""
+            fee_month = date.fromisoformat(exact_anchor).month if exact_anchor else ({m: i for i,m in enumerate(("","January","February","March","April","May","June","July","August","September","October","November","December"))}.get(month_name) or None)
+            values = {"bank": row.get("Bank") or "Unknown", "name": row.get("Card Name") or "Unnamed", "annual_fee": row.get("Annual Fee") or 0, "fee_anchor_date": exact_anchor, "fee_month": fee_month, "expiry_month": int(expiry[0]) if len(expiry)==2 and expiry[0].isdigit() else None, "expiry_year": 2000+int(expiry[1]) if len(expiry)==2 and expiry[1].isdigit() else None, "image_filename": row.get("Image Filename") or None, "notes": row.get("Notes") or "", "last4": row.get("Last 4 Digits") or None, "cancelled_on": row.get("Cancellation Date") or None, "tags": row.get("Tags") or ""}
+            legacy_id = row.get("Card ID") or uuid.uuid4().hex
+            card_id = legacy_id
+            with db.connect() as conn:
+                collision = conn.execute("SELECT legacy_source_key FROM cards WHERE id=?", (card_id,)).fetchone()
+            expected_source = f"{cards_file.name}:{legacy_id}"
+            if collision and collision[0] != expected_source:
+                card_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{cards_file.resolve()}:{legacy_id}").hex
+            tracker.save_card(values, card_id)
+            with db.connect() as conn:
+                conn.execute("UPDATE cards SET legacy_source_key=? WHERE id=?", (expected_source,card_id))
+                if row.get("Bonus Offer") or row.get("Min Spend"):
+                    conn.execute("INSERT OR IGNORE INTO welcome_bonuses(card_id,offer,min_spend_cents,deadline,status,current_spend_cents) VALUES(?,?,?,?,?,?)", (card_id,row.get("Bonus Offer") or "",int(parse_money(row.get("Min Spend"))*100),row.get("Min Spend Deadline") or None,(row.get("Bonus Status") or "not_started").lower().replace(" ","_"),int(parse_money(row.get("Current Spend"))*100)))
+                balance_text = row.get("Points Balance") or ""
+                unit = (row.get("Points Unit") or "").strip()
+                if balance_text.strip() and unit:
+                    try:
+                        balance = int(float(balance_text.replace(",", "")))
+                    except ValueError:
+                        balance = None
+                    if balance is not None:
+                        # Legacy values were stored per card. Shared pools such as UNI$
+                        # can conflict, so preserve every candidate for explicit review.
+                        source_key = f"{cards_file.name}:{card_id}:points"
+                        provenance = json.dumps({"source_file": cards_file.name, "row_card_id": card_id}, separators=(",", ":"))
+                        conn.execute("INSERT OR IGNORE INTO unresolved_points_imports(source_key,card_id,account_hint,balance,recorded_at,provenance) VALUES(?,?,?,?,?,?)", (source_key,card_id,unit,balance,row.get("Points Updated") or None,provenance))
+            counts["cards"] += 1
+            image_name = values["image_filename"]
+            if image_name and source_images:
+                source_root, target_root = source_images.resolve(), target_images.resolve()
+                source = (source_root / Path(image_name).name).resolve()
+                if source.is_file() and source_root in source.parents:
+                    target_root.mkdir(parents=True, exist_ok=True)
+                    target = (target_root / source.name).resolve()
+                    if target_root in target.parents and not target.exists():
+                        shutil.copy2(source, target); counts["images"] += 1
+    with db.connect() as conn:
+        conn.execute("INSERT INTO import_runs(source_type,source_key,source_hash) VALUES('cards',?,?)", (cards_file.name,digest))
+    for log_type, filename in (("spend_log","spend_log.csv"),("points_log","points_log.csv")):
+        log_path = cards_file.parent / filename
+        if not log_path.is_file(): continue
+        log_hash = hashlib.sha256(log_path.read_bytes()).hexdigest()
+        with db.connect() as conn:
+            if conn.execute("SELECT 1 FROM import_runs WHERE source_type=? AND source_key=? AND source_hash=?", (log_type,filename,log_hash)).fetchone():
+                counts["skipped"] += 1; continue
+        with log_path.open(newline="",encoding="utf-8-sig") as handle:
+            for index,row in enumerate(csv.DictReader(handle),start=2):
+                legacy_card = row.get("Card ID") or ""
+                with db.connect() as conn:
+                    expected_card_source = f"{cards_file.name}:{legacy_card}"
+                    card = conn.execute("SELECT id FROM cards WHERE legacy_source_key=?", (expected_card_source,)).fetchone()
+                    if not card:
+                        card = conn.execute("SELECT id FROM cards WHERE id=?", (legacy_card,)).fetchone()
+                    if not card: continue
+                    row_key = f"{filename}:{index}:{hashlib.sha256(json.dumps(row,sort_keys=True).encode()).hexdigest()}"
+                    if log_type == "spend_log":
+                        try: cents=int(parse_money(row.get("Amount"))*100)
+                        except ValueError: continue
+                        spent_on=(row.get("Timestamp") or "")[:10]
+                        if not spent_on: continue
+                        counts["spend"] += conn.execute("INSERT OR IGNORE INTO spend_entries(card_id,amount_cents,spent_on,note,legacy_source_key) VALUES(?,?,?,?,?)",(card[0],cents,spent_on,f"Legacy {row.get('Source') or 'unknown'}",row_key)).rowcount
+                    else:
+                        try: balance=int(float((row.get("New Balance") or "").replace(",","")))
+                        except ValueError: continue
+                        provenance=json.dumps({"source_file":filename,"row":index,"row_card_id":legacy_card},separators=(",",":"))
+                        counts["points"] += conn.execute("INSERT OR IGNORE INTO unresolved_points_imports(source_key,card_id,account_hint,balance,recorded_at,provenance) VALUES(?,?,?,?,?,?)",(row_key,card[0],row.get("Card") or "Legacy reward balance",balance,row.get("Timestamp") or None,provenance)).rowcount
+        with db.connect() as conn:
+            conn.execute("INSERT INTO import_runs(source_type,source_key,source_hash) VALUES(?,?,?)",(log_type,filename,log_hash))
+    return counts

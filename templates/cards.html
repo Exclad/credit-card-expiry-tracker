@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}My cards{% endblock %}
+{% block content %}
+<section class="page-hero compact-hero"><div><p class="eyebrow">Your portfolio</p><h1>My cards</h1><p class="hero-copy">Keep every fee date, waiver conversation, and card detail in one place.</p></div><a class="button button-primary" href="/cards/new"><span aria-hidden="true">＋</span> Add a card</a></section>
+<section class="toolbar" aria-label="Filter cards"><form class="search-field" method="get" action="/cards"><span aria-hidden="true">⌕</span><input type="search" name="q" value="{{ query|default('') }}" placeholder="Search bank or card name" aria-label="Search cards"><button type="submit">Search</button></form><div class="filter-pills"><a class="filter-pill {% if not selected_tag|default('') %}is-selected{% endif %}" href="/cards">All <span>{{ cards|default([])|length }}</span></a>{% for tag in tags|default([]) %}<a class="filter-pill {% if selected_tag|default('') == tag.name|default(tag) %}is-selected{% endif %}" href="/cards?tag={{ tag.name|default(tag)|urlencode }}">{{ tag.name|default(tag) }}</a>{% endfor %}</div></section>
+<div class="card-grid">
+  {% for card in cards|default([]) %}
+    <article class="card-tile">
+      <a class="card-art-wrap" href="/cards/{{ card.id }}">{% if card.image_filename %}<img class="card-art" src="/images/{{ card.image_filename }}" alt="{{ card.bank|default('') }} {{ card.name|default('card') }}" loading="lazy">{% else %}<span class="card-art-fallback" aria-hidden="true">{{ card.bank|default('C')|first|upper }}</span>{% endif %}<span class="card-art-overlay"><span>Open details <span aria-hidden="true">↗</span></span></span></a>
+      <div class="card-tile-body">
+        <div class="card-tile-heading"><div><p class="card-bank">{{ card.bank|default('Issuer') }}</p><h2>{{ card.name|default('Untitled card') }}</h2></div><a class="round-link" href="/cards/{{ card.id }}/edit" aria-label="Edit {{ card.name|default('card') }}">↗</a></div>
+        <div class="card-tile-meta"><span>{{ ('•••• ' ~ card.last4) if card.last4 else 'No last four' }}</span><span class="meta-separator">·</span><span>{% if card.annual_fee_cents %}{{ settings.currency|default('SGD') }} {{ '%.2f'|format(card.annual_fee_cents / 100) }}{% else %}No annual fee{% endif %}</span></div>
+        {% if card.fee_anchor_date|default('') %}<div class="card-next-action"><span class="action-dot"></span><span>Fee anniversary</span><strong>{{ card.fee_anchor_date }}</strong></div>{% endif %}
+        <div class="tag-row">
+          {% if card.tags %}{% for tag in card.tags.split(', ') %}<span class="tag">{{ tag }}</span>{% endfor %}{% else %}<span class="tag tag-muted">No tags</span>{% endif %}
+        </div>
+      </div>
+    </article>
+  {% else %}
+    <div class="empty-state grid-empty"><span class="empty-icon">▣</span><h2>Your portfolio starts here</h2><p>Add a card to begin tracking annual fees and points with less mental overhead.</p><a class="button button-primary" href="/cards/new">Add your first card</a></div>
+  {% endfor %}
+</div>
+{% endblock %}

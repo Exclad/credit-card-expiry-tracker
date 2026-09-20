@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#091321">
+  <script>try { document.documentElement.dataset.theme = localStorage.getItem('card-ledger-theme') || 'dark'; } catch (_) {}</script>
+  <title>{% block title %}Ledger{% endblock %} · Card Ledger</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Card Ledger home">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="brand-copy"><strong>Card Ledger</strong><small>quiet control for your wallet</small></span>
+      </a>
+      <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="primary-nav">
+        <span></span><span></span><span></span><b class="sr-only">Open navigation</b>
+      </button>
+      <nav class="primary-nav" id="primary-nav" aria-label="Primary navigation">
+        <a href="/" class="{% if active_page|default('') == 'overview' %}is-active{% endif %}"><span class="nav-icon">⌂</span>Overview</a>
+        <a href="/cards" class="{% if active_page|default('') == 'cards' %}is-active{% endif %}"><span class="nav-icon">▣</span>My cards</a>
+        <a href="/points" class="{% if active_page|default('') == 'points' %}is-active{% endif %}"><span class="nav-icon">↗</span>Points</a>
+        <a href="/export/cards.csv" class="{% if active_page|default('') == 'export' %}is-active{% endif %}"><span class="nav-icon">↓</span>Export</a>
+      </nav>
+      <button class="theme-toggle" type="button" data-theme-toggle aria-pressed="false" aria-label="Switch to light theme"><span class="theme-toggle-icon" aria-hidden="true">☼</span><span data-theme-label>Light mode</span></button>
+      <div class="topbar-meta">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <span>Local ledger</span>
+      </div>
+    </header>
+
+    <main class="main-container">
+      {% if flash|default('') %}
+        <div class="flash flash-{{ flash.kind|default('success') }}" role="status">
+          <span class="flash-icon" aria-hidden="true">{% if flash.kind|default('success') == 'error' %}!{% else %}✓{% endif %}</span>
+          <span>{{ flash.message|default(flash) }}</span>
+          <button type="button" class="icon-button" data-dismiss aria-label="Dismiss message">×</button>
+        </div>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+      <span>Card Ledger</span>
+      <span class="footer-dot">·</span>
+      <span>Private by default</span>
+      <span class="footer-spacer"></span>
+      <span>{{ settings.currency|default('SGD') }} · {{ settings.timezone|default('Asia/Singapore') }}</span>
+    </footer>
+  </div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

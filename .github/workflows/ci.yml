@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests
+        run: python -m pytest -q
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Start isolated Compose stack
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          cp .env.example .env
+          mkdir -p legacy-import
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              docker compose ps
+              docker compose logs --no-color
+            fi
+            docker compose down -v --remove-orphans || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          docker compose build
+          docker compose up -d
+
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent --show-error http://127.0.0.1:8652/ > /tmp/card-ledger-dashboard.html; then
+              break
+            fi
+            if [ "$attempt" -eq 45 ]; then
+              echo 'Card Ledger did not become ready' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+          curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-cards.html
+          grep -q 'Your portfolio starts here' /tmp/card-ledger-cards.html
+          curl --fail --silent --show-error http://127.0.0.1:8652/points > /tmp/card-ledger-points.html
+          grep -q 'No points accounts yet' /tmp/card-ledger-points.html
+          grep -q 'Switch to light theme' /tmp/card-ledger-dashboard.html
+
+          cookie_jar=/tmp/card-ledger-cookies.txt
+          curl --fail --silent --show-error --cookie-jar "$cookie_jar" \
+            http://127.0.0.1:8652/ > /tmp/card-ledger-form.html
+          csrf_token=$(awk '$6 == "csrf_token" { print $7 }' "$cookie_jar")
+          test -n "$csrf_token"
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cookie "$cookie_jar" --cookie-jar "$cookie_jar" \
+            --request POST http://127.0.0.1:8652/cards \
+            --data-urlencode "csrf_token=$csrf_token" \
+            --data-urlencode 'bank=CI Bank' \
+            --data-urlencode 'name=CI Smoke Card' \
+            --data-urlencode 'annual_fee=1')
+          test "$status" = 303
+          curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-created.html
+          grep -q 'CI Smoke Card' /tmp/card-ledger-created.html
+
+          docker compose restart tracker
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --show-error http://127.0.0.1:8652/cards > /tmp/card-ledger-after-restart.html; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo 'Card Ledger did not recover after restart' >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          grep -q 'CI Smoke Card' /tmp/card-ledger-after-restart.html

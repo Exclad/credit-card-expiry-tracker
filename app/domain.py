@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import calendar
+from datetime import date
+from decimal import Decimal, InvalidOperation
+
+FEE_STATUSES = ("upcoming", "charged", "waiver_requested", "waived", "paid")
+
+
+def annual_occurrence(anchor: date, year: int) -> date:
+    """Return the anniversary in year, clamping Feb 29 to Feb 28."""
+    return date(year, anchor.month, min(anchor.day, calendar.monthrange(year, anchor.month)[1]))
+
+
+def next_annual_fee(anchor: date, today: date) -> date:
+    candidate = annual_occurrence(anchor, today.year)
+    return candidate if candidate >= today else annual_occurrence(anchor, today.year + 1)
+
+
+def parse_money(value: str | int | float | Decimal | None) -> Decimal:
+    try:
+        amount = Decimal(str(value or "0")).quantize(Decimal("0.01"))
+        if not amount.is_finite():
+            raise ValueError("Invalid money value")
+        return amount
+    except InvalidOperation as exc:
+        raise ValueError("Invalid money value") from exc
+
+
+def classify_points_delta(previous: int | None, current: int) -> str:
+    if previous is None:
+        return "initial"
+    if current > previous:
+        return "increase"
+    if current < previous:
+        return "decrease"
+    return "unchanged"

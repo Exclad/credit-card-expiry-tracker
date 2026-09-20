@@ -1,156 +1,61 @@
-# Credit Card Tracker
+# Card Ledger
 
-A self-hosted, local-first application designed to track credit card usage, annual fee deadlines, and sign-up bonuses. This project consists of a web-based dashboard for detailed management and a Telegram bot for mobile interactions and notifications.
+Card Ledger is a small server-rendered FastAPI app for tracking cards, annual fees, waiver follow-ups, reminders, and reward balances. It stores its working database in SQLite.
 
-## Project Structure
+## Run locally
 
-The application runs as two concurrent processes sharing a single CSV database (`my_cards.csv`).
+From a fresh clone on Windows PowerShell:
 
-### 1\. `main.py` (Web Dashboard)
-
-Built with **Streamlit**, this file serves as the frontend user interface.
-
-  * **Purpose:** Full management of the card portfolio.
-  * **Capabilities:**
-      * Add, edit, and delete card entries.
-      * Upload and manage card images.
-      * Visual dashboard for annual fee liabilities and upcoming dates.
-      * Manage custom tags.
-      * "Met" status tracking for sign-up bonuses.
-
-### 2\. `bot.py` (Telegram Service)
-
-Built with **python-telegram-bot**, this file runs as a background service.
-
-  * **Purpose:** Mobile access and automated alerting.
-  * **Capabilities:**
-      * **Read-only access:** Quickly view card details and fee dates via commands.
-      * **Spend Tracking:** Update "Current Spend" for active bonuses directly from chat.
-      * **Notifications:** Runs a weekly scheduler to alert you of unpaid annual fees or expiring bonus deadlines.
-      * **Backup:** automated daily backups of the CSV database.
-
------
-
-## Configuration
-
-Both the local and Docker deployments require environment variables. Create a `.env` file in the root directory:
-
-```env
-TELEGRAM_BOT_TOKEN=your_telegram_bot_token
-TELEGRAM_CHAT_ID=your_telegram_chat_id
-DATA_FILE=my_cards.csv
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
------
-
-## Running Locally
-
-### Prerequisites
-
-  * Python 3.13+
-  * pip
-
-### Installation
-
-1.  Clone the repository and navigate to the folder.
-2.  Install dependencies:
-    ```bash
-    pip install -r requirements.txt
-    ```
-3.  Ensure your `.env` file is configured.
-
-### Execution
-
-Since the application requires both the web UI and the bot to run simultaneously, you must execute them in parallel.
-
-**Option 1: Two Terminals**
-Open two separate terminal windows.
-
-Terminal 1 (Web UI):
-
-```bash
-streamlit run main.py --server.port=8502
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8652
 ```
 
-Terminal 2 (Bot):
+Open <http://127.0.0.1:8652>. The default `DATA_DIR` is `./data`. Copy `.env.example` to `.env` only when you need to override settings. The header includes a Light mode/Dark mode toggle; the preference is saved in the browser. Telegram polling/reminders are opt-in with `START_BACKGROUND_JOBS=true`; one renewable SQLite lease coordinates workers sharing a database. A process crash after Telegram accepts a message but before completion is recorded can cause that message to be retried. The app has no login, so keep it on loopback or put it behind an authenticated reverse proxy.
 
-```bash
-python bot.py
+Run the tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-**Option 2: Shell Script (Linux/Mac)**
-Run the included helper script:
+## Docker Compose
 
-```bash
-chmod +x run.sh
-./run.sh
+For deployment from a Forgejo repository with Komodo, see [`komodo.md`](komodo.md).
+
+Docker is not required for local Python development. To run the container, first create the private environment file required by Compose:
+
+```powershell
+Copy-Item .env.example .env
+docker compose up --build -d
 ```
 
------
+The default mapping is `127.0.0.1:8652:8000`, so the service is reachable only from the Docker host. Keep that binding when a reverse proxy runs on the same host. Change it to `8652:8000` only when trusted LAN access is intended. Set `APP_BASE_URL` to the externally visible HTTPS URL and `COOKIE_SECURE=true` behind HTTPS. There is no built-in user authentication.
 
-## Running on NAS (Docker/Portainer)
+The named `tracker-data` volume stores `tracker.db` and `card_images`. Keep the same Compose project/Stack name and volume when redeploying. Back up both the database and image directory before upgrades or migration; a container replacement does not remove the named volume, but deleting or renaming the volume can lose data.
 
-This application is designed to be deployed via Docker Compose (or Portainer Stacks).
+The `legacy-import` directory is mounted read-only at `/import`. It may contain `my_cards.csv`, `my_tags.json`, optional `card_images`, `spend_log.csv`, and `points_log.csv`. The Compose file points the legacy variables at `/import/my_cards.csv` and `/import/my_tags.json`; missing files are ignored. Import runs at startup and is hash-idempotent.
 
-### 1\. Prepare Directory
+## Migrating the old CSV tracker
 
-On your NAS, create a directory (e.g., `/docker/credit-card-tracker`) and upload the following files:
+Before importing, make an independent copy of the old CSV files and image directory. Keep the originals unchanged until the imported cards, fees, and images have been checked. Import is additive to the SQLite database; it does not replace an existing database. Imported month-only annual-fee values remain approximate until an exact date is confirmed, and ambiguous shared reward balances remain unresolved for explicit reconciliation.
 
-  * `my_cards.csv` (can be an empty file initially)
-  * `my_tags.json`
-  * `.env`
-  * Folder: `card_images/`
-  * Folder: `backups/`
+For Compose, create `legacy-import` beside `compose.yaml`, copy the old files into it, then start the service. For a first migration, use a fresh deployment volume or take a database backup so the result can be reviewed and restored safely. Re-running with unchanged files is safe, but changing a source file creates a new import hash and can add another import run.
 
-### 2\. Docker Compose Configuration
+## Backups and data
 
-Use the following configuration in your Portainer Stack or `docker-compose.yml`.
+Download a complete transaction-consistent database at `/backup/tracker.db`, or run:
 
-**Note:** This configuration overrides the default container command to ensure both processes run reliably without requiring internal shell scripts.
-
-```yaml
-services:
-  app:
-    image: credit-card-tracker:latest
-    container_name: card_tracker_app
-    restart: unless-stopped
-    
-    # Network: Ensure this matches your existing Docker network
-    networks:
-      - allowed-internet
-
-    ports:
-      - "5822:8502" # Host Port : Container Port
-
-    # Startup Command: Runs Bot in background (&) and Streamlit in foreground
-    command: >
-      sh -c "python bot.py & streamlit run main.py --server.port=8502 --server.address=0.0.0.0"
-    
-    # Resource Limits (Optional but recommended for NAS)
-    deploy:
-      resources:
-        limits:
-          cpus: '0.50'
-          memory: 512M
-        reservations:
-          memory: 128M
-
-    # Volume Mapping: Persist data to your NAS
-    volumes:
-      - /path/to/nas/my_cards.csv:/app/my_cards.csv
-      - /path/to/nas/my_tags.json:/app/my_tags.json
-      - /path/to/nas/card_images:/app/card_images
-      - /path/to/nas/backups:/app/backups
-      - /path/to/nas/.env:/app/.env
-
-networks:
-  allowed-internet:
-    external: true
+```powershell
+python -c "from pathlib import Path; from app.config import load_settings; from app.db import Database; s=load_settings(); Database(s.database_path).backup(Path('backup.db'))"
 ```
 
-### 3\. Access
+Back up `CARD_IMAGE_DIR` separately. The database and images can contain personal card metadata. Do not commit `.env`, `data`, `legacy-import`, or backups.
 
-Once deployed, the web dashboard will be available at:
-`http://<YOUR_NAS_IP>:5822`
+## Scope
 
-The Telegram bot will respond immediately to the `/start` command.
+The rebuilt core covers card records and tags, annual-fee recurrence and lifecycle history, reminders, shared reward pools, manual points history, legacy import, and backup/export. Imported spend and welcome-bonus rows are retained for context; spend entry and broader analytics remain deferred. Telegram commands and the optional webhook are disabled unless configured.
