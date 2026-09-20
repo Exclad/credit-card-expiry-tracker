@@ -28,6 +28,33 @@ from .telegram import BotHandler, TelegramClient
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def parse_user_date(value: object) -> date:
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("A valid date is required")
+    normalized = raw.replace("Sept", "Sep")
+    for pattern in ("%d %b %Y", "%d %B %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(normalized, pattern).date()
+        except ValueError:
+            pass
+    raise ValueError("Use a date such as 21 Sept 2026")
+
+
+def display_date(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+    except ValueError:
+        try:
+            parsed = date.fromisoformat(raw)
+        except ValueError:
+            return raw
+    return parsed.strftime("%d %b %Y").replace(" Sep ", " Sept ")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.database_path)
@@ -51,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Card Ledger", lifespan=lifespan)
     app.state.settings, app.state.db, app.state.tracker = cfg, db, tracker
     templates = Jinja2Templates(directory=ROOT / "templates")
+    templates.env.filters["date_display"] = display_date
     static = ROOT / "static"
     static.mkdir(exist_ok=True)
     asset_version = hashlib.sha256(
@@ -98,34 +126,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return default
         return target
 
+    def card_form_error(request: Request, values: dict, message: str, card_id: str | None = None):
+        existing = tracker.get_card(card_id) if card_id else None
+        card = dict(existing["card"]) if existing else {}
+        card.update(values)
+        if card_id: card["id"] = card_id
+        response = page(request, "card_form.html", active_page="cards", card=card, is_editing=bool(card_id), form_values=values,
+                        card_tags=values.get("tags", ", ".join(existing["tags"]) if existing else ""), errors={"form": message}, image_options=image_options())
+        response.status_code = 422
+        return response
+
+    def fee_form_error(request: Request, cycle_id: int, message: str):
+        with db.connect() as conn:
+            row = conn.execute("SELECT card_id FROM fee_cycles WHERE id=?", (cycle_id,)).fetchone()
+        if not row: raise HTTPException(404, "Fee cycle not found")
+        detail = tracker.get_card(row[0])
+        if not detail: raise HTTPException(404, "Card not found")
+        response = page(request, "card_detail.html", active_page="cards", flash={"kind": "error", "message": message}, **detail)
+        response.status_code = 422
+        return response
+
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, tag: str | None = None, q: str | None = None, view: str | None = None):
         cards = tracker.list_cards(tag, q)
         with db.connect() as conn:
-            tags = conn.execute("SELECT name FROM tags ORDER BY name").fetchall()
-            upcoming = conn.execute("SELECT f.*,c.bank,c.name FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.status IN ('upcoming','charged','waiver_requested') ORDER BY f.occurrence_date LIMIT 8").fetchall()
+            tags = conn.execute("SELECT DISTINCT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id JOIN cards c ON c.id=ct.card_id WHERE c.cancelled_on IS NULL ORDER BY t.name").fetchall()
+            upcoming = conn.execute("SELECT f.*,c.bank,c.name FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested') ORDER BY f.occurrence_date LIMIT 8").fetchall()
             missing_fee_date_count = conn.execute("SELECT count(*) FROM cards WHERE fee_anchor_date IS NULL AND cancelled_on IS NULL").fetchone()[0]
+            archived_count = conn.execute("SELECT count(*) FROM cards WHERE cancelled_on IS NOT NULL").fetchone()[0]
         accounts, _ = tracker.points_dashboard()
-        if view == "cards": return page(request,"cards.html",cards=cards,tags=tags,selected_tag=tag,query=q or "")
-        return page(request, "dashboard.html", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
+        total_cards = tracker.list_cards()
+        if view == "cards": return page(request,"cards.html",active_page="cards",cards=cards,total_cards=total_cards,archived_count=archived_count,tags=tags,selected_tag=tag,query=q or "",archived_view=False)
+        return page(request, "dashboard.html", active_page="overview", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
 
     @app.get("/cards",response_class=HTMLResponse)
     def cards_page(request: Request,tag: str | None=None,q: str | None=None):
         cards=tracker.list_cards(tag,q)
-        with db.connect() as conn: tags=conn.execute("SELECT name FROM tags ORDER BY name").fetchall()
-        return page(request,"cards.html",cards=cards,tags=tags,selected_tag=tag,query=q or "")
+        archived_view = request.query_params.get("archived") == "1"
+        with db.connect() as conn:
+            tag_scope = "IS NOT NULL" if archived_view else "IS NULL"
+            tags=conn.execute(f"SELECT DISTINCT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id JOIN cards c ON c.id=ct.card_id WHERE c.cancelled_on {tag_scope} ORDER BY t.name").fetchall()
+            archived_count=conn.execute("SELECT count(*) FROM cards WHERE cancelled_on IS NOT NULL").fetchone()[0]
+        cards = tracker.list_cards(tag, q, archived=archived_view)
+        return page(request,"cards.html",active_page="cards",cards=cards,total_cards=tracker.list_cards(archived=archived_view),archived_count=archived_count,archived_view=archived_view,tags=tags,selected_tag=tag,query=q or "")
 
     @app.get("/cards/new", response_class=HTMLResponse)
     def new_card(request: Request):
-        return page(request, "card_form.html", card=None, card_tags="", errors={}, image_options=image_options())
+        return page(request, "card_form.html", active_page="cards", card=None, card_tags="", errors={}, image_options=image_options())
 
     @app.post("/cards")
     async def create_card(request: Request):
         values = dict(await protected_form(request))
-        validate_image(values)
-        if not values.get("bank") or not values.get("name"):
-            raise HTTPException(422, "Bank and card name are required")
-        card_id = tracker.save_card(values)
+        try:
+            validate_image(values)
+            if not values.get("bank") or not values.get("name"):
+                raise ValueError("Bank and card name are required")
+            for key in ("fee_anchor_date", "cancelled_on"):
+                if values.get(key): values[key] = parse_user_date(values[key]).isoformat()
+            card_id = tracker.save_card(values)
+        except ValueError as exc:
+            return card_form_error(request, values, str(exc))
         tracker.ensure_fee_cycle(card_id, local_today())
         return RedirectResponse(f"/cards/{card_id}", 303)
 
@@ -133,18 +193,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def card_detail(request: Request, card_id: str):
         detail = tracker.get_card(card_id)
         if not detail: raise HTTPException(404)
-        return page(request, "card_detail.html", **detail)
+        if detail["card"]["cancelled_on"]: detail["cycles"] = []
+        return page(request, "card_detail.html", active_page="cards", **detail)
 
     @app.get("/cards/{card_id}/edit", response_class=HTMLResponse)
     def edit_card(request: Request, card_id: str):
         detail = tracker.get_card(card_id)
         if not detail: raise HTTPException(404)
-        return page(request, "card_form.html", card=detail["card"], card_tags=", ".join(detail["tags"]), errors={}, image_options=image_options())
+        return page(request, "card_form.html", active_page="cards", card=detail["card"], card_tags=", ".join(detail["tags"]), errors={}, image_options=image_options())
 
     @app.post("/cards/{card_id}")
     async def update_card(request: Request, card_id: str):
-        if not tracker.get_card(card_id): raise HTTPException(404)
-        values=dict(await protected_form(request)); validate_image(values); tracker.save_card(values, card_id)
+        existing = tracker.get_card(card_id)
+        if not existing: raise HTTPException(404)
+        values=dict(await protected_form(request))
+        if existing["card"]["cancelled_on"]:
+            return card_form_error(request, values, "Archived cards must be restored before editing", card_id)
+        try:
+            validate_image(values)
+            for key in ("fee_anchor_date", "cancelled_on"):
+                if values.get(key): values[key] = parse_user_date(values[key]).isoformat()
+            tracker.save_card(values, card_id)
+        except ValueError as exc:
+            return card_form_error(request, values, str(exc), card_id)
         tracker.ensure_fee_cycle(card_id, local_today())
         return RedirectResponse(f"/cards/{card_id}", 303)
 
@@ -154,31 +225,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not tracker.delete_card(card_id): raise HTTPException(404)
         return RedirectResponse("/", 303)
 
+    @app.post("/cards/{card_id}/restore")
+    async def restore_card(request: Request, card_id: str):
+        await protected_form(request)
+        if not tracker.restore_card(card_id): raise HTTPException(404)
+        return RedirectResponse(f"/cards/{card_id}", 303)
+
     @app.post("/fee-cycles/{cycle_id}/status")
     async def fee_status(request: Request, cycle_id: int):
         form = await protected_form(request)
         status = str(form.get("status") or "")
         if not status:
             raise HTTPException(422, "Fee status is required")
+        with db.connect() as conn:
+            archived = conn.execute("SELECT c.cancelled_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?", (cycle_id,)).fetchone()
+        if archived is None: raise HTTPException(404, "Fee cycle not found")
+        if archived[0]: return fee_form_error(request, cycle_id, "Archived cards have no active fee actions")
         try:
-            happened_on = date.fromisoformat(str(form.get("happened_on") or local_today()))
-            next_follow_up = date.fromisoformat(str(form["next_follow_up_on"])) if form.get("next_follow_up_on") else None
+            happened_on = parse_user_date(form.get("happened_on") or local_today())
+            next_follow_up = parse_user_date(form["next_follow_up_on"]) if form.get("next_follow_up_on") else None
         except (KeyError, ValueError):
-            raise HTTPException(422, "Invalid fee date")
+            return fee_form_error(request, cycle_id, "Use a valid date such as 21 Sept 2026")
         try:
             tracker.transition_fee(cycle_id, status, happened_on, str(form.get("note") or ""), str(form.get("idempotency_key") or "") or None, next_follow_up, form.get("amount"))
         except KeyError:
             raise HTTPException(404, "Fee cycle not found")
+        except ValueError as exc:
+            return fee_form_error(request, cycle_id, str(exc))
         return RedirectResponse(local_return_to(form.get("return_to")), 303)
 
     @app.post("/fee-cycles/{cycle_id}/snooze")
     async def fee_snooze(request: Request, cycle_id: int):
         form = await protected_form(request)
         try:
-            until = date.fromisoformat(str(form.get("until") or ""))
+            until = parse_user_date(form.get("until"))
         except ValueError:
-            raise HTTPException(422, "A valid snooze date is required")
-        tracker.snooze_fee(cycle_id, until)
+            return fee_form_error(request, cycle_id, "Use a valid snooze date such as 21 Sept 2026")
+        try:
+            with db.connect() as conn:
+                archived = conn.execute("SELECT c.cancelled_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?", (cycle_id,)).fetchone()
+            if not archived: raise KeyError
+            if archived[0]: return fee_form_error(request, cycle_id, "Archived cards have no active fee actions")
+            tracker.snooze_fee(cycle_id, until)
+        except KeyError: raise HTTPException(404, "Fee cycle not found")
         return RedirectResponse(local_return_to(form.get("return_to")), 303)
 
     @app.get("/points", response_class=HTMLResponse)
@@ -186,19 +275,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         accounts, history = tracker.points_dashboard()
         with db.connect() as conn:
             unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
-        return page(request, "points.html", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count)
+        return page(request, "points.html", active_page="points", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count)
 
     @app.post("/points")
     async def points_add(request: Request):
         form = await protected_form(request)
         account_name = str(form.get("account_name") or "").strip()
-        if not account_name:
-            raise HTTPException(422, "Points account name is required")
         try:
+            if not account_name: raise ValueError("Points account name is required")
             balance = int(str(form.get("balance") or "").replace(",", ""))
-        except ValueError:
-            raise HTTPException(422, "Points balance must be a whole number")
-        tracker.record_points(account_name, balance, "web", note=str(form.get("note") or ""), cause=str(form.get("cause") or "") or None)
+            tracker.record_points(account_name, balance, "web", note=str(form.get("note") or ""), cause=str(form.get("cause") or "") or None)
+        except ValueError as exc:
+            accounts, history = tracker.points_dashboard()
+            with db.connect() as conn: unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
+            response = page(request, "points.html", active_page="points", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count,
+                            flash={"kind": "error", "message": str(exc)}, form_values=dict(form))
+            response.status_code = 422
+            return response
         return RedirectResponse("/points", 303)
 
     @app.get("/images/{filename}")
@@ -209,7 +302,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/export/cards.csv")
     def export_cards():
-        rows = tracker.list_cards(); output = io.StringIO(); writer = csv.writer(output)
+        rows = tracker.list_cards(scope="all"); output = io.StringIO(); writer = csv.writer(output)
         writer.writerow(["id","bank","name","annual_fee","fee_anchor_date","fee_month","tags"])
         for row in rows: writer.writerow([row["id"],row["bank"],row["name"],f'{row["annual_fee_cents"]/100:.2f}',row["fee_anchor_date"] or "",row["fee_month"] or "",row["tags"] or ""])
         return Response(output.getvalue(), media_type="text/csv", headers={"Content-Disposition":"attachment; filename=cards.csv"})
@@ -223,7 +316,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 target.unlink()
             except FileNotFoundError:
                 pass
-        return FileResponse(target,media_type="application/vnd.sqlite3",filename=f"card-keeper-{local_today().isoformat()}.db",background=BackgroundTask(cleanup))
+        return FileResponse(target,media_type="application/vnd.sqlite3",filename=f"card-keeper-{display_date(local_today())}.db",background=BackgroundTask(cleanup))
 
     @app.get("/telegram", response_class=HTMLResponse)
     def telegram_dashboard(request: Request, result: str | None = None):

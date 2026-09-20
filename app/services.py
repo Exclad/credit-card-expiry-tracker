@@ -39,10 +39,13 @@ class Tracker:
         self.db = db
         self.timezone = timezone or ZoneInfo("Asia/Singapore")
 
-    def list_cards(self, tag: str | None = None, query: str | None = None):
+    def list_cards(self, tag: str | None = None, query: str | None = None, archived: bool = False, scope: str | None = None):
         sql = "SELECT DISTINCT c.*, group_concat(t.name, ', ') tags FROM cards c LEFT JOIN card_tags ct ON ct.card_id=c.id LEFT JOIN tags t ON t.id=ct.tag_id"
         args: list[object] = []
-        where = []
+        selected_scope = scope or ("archived" if archived else "active")
+        if selected_scope not in {"active", "archived", "all"}:
+            raise ValueError("Invalid card scope")
+        where = [] if selected_scope == "all" else ["c.cancelled_on IS NOT NULL" if selected_scope == "archived" else "c.cancelled_on IS NULL"]
         if tag:
             where.append("EXISTS(SELECT 1 FROM card_tags x JOIN tags xt ON xt.id=x.tag_id WHERE x.card_id=c.id AND xt.name=?)")
             args.append(tag)
@@ -106,6 +109,10 @@ class Tracker:
     def delete_card(self, card_id: str) -> bool:
         with self.db.connect() as conn:
             return conn.execute("UPDATE cards SET cancelled_on=?,updated_at=? WHERE id=?", (datetime.now(self.timezone).date().isoformat(),now_iso(self.timezone),card_id)).rowcount == 1
+
+    def restore_card(self, card_id: str) -> bool:
+        with self.db.connect() as conn:
+            return conn.execute("UPDATE cards SET cancelled_on=NULL,updated_at=? WHERE id=?", (now_iso(self.timezone), card_id)).rowcount == 1
 
     def ensure_fee_cycle(self, card_id: str, today: date):
         with self.db.connect() as conn:
@@ -270,7 +277,7 @@ class Tracker:
                         key = f"fee:{cycle[0]}:lead:{lead}"
                         made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('fee_lead','fee_cycle',?,?,?)", (str(cycle[0]),due.isoformat(),key)).rowcount
             if preferences["waiver_enabled"]:
-                for cycle in conn.execute("SELECT id,next_follow_up_on FROM fee_cycles WHERE status='waiver_requested' AND next_follow_up_on IS NOT NULL"):
+                for cycle in conn.execute("SELECT f.id,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status='waiver_requested' AND f.next_follow_up_on IS NOT NULL"):
                     key = f"waiver:{cycle[0]}:{cycle[1]}"
                     made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
             if preferences["points_enabled"]:
@@ -287,8 +294,8 @@ class Tracker:
         enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"]}
         sent = 0
         with self.db.connect() as conn:
-            rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
-              WHERE r.sent_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
+            rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER) LEFT JOIN cards c ON f.card_id=c.id
+              WHERE r.sent_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
         rows = [row for row in rows if enabled.get(row["kind"], False)]
         latest_lead = {}
         for row in rows:

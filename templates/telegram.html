@@ -10,7 +10,7 @@
   <article class="telegram-status-card"><span class="metric-caption">Configuration</span><strong>{{ 'Connected' if configured else 'Not configured' }}</strong><p>{{ chat_count }} allowlisted chat{{ 's' if chat_count != 1 else '' }} · token {{ 'present' if token_configured else 'missing' }}</p></article>
   <article class="telegram-status-card"><span class="metric-caption">Delivery worker</span><strong>{{ 'Running' if worker_enabled else 'Disabled' }}</strong><p>{% if worker_enabled %}Polling and scheduled reminders are active.{% else %}Set <span class="mono">START_BACKGROUND_JOBS=true</span> to send scheduled reminders.{% endif %}</p></article>
   <article class="telegram-status-card"><span class="metric-caption">Delivery history</span><strong>{{ summary['sent_count'] or 0 }} sent</strong><p>{{ summary['pending_count'] or 0 }} pending · {{ summary['failed_count'] or 0 }} awaiting retry</p></article>
-  <article class="telegram-status-card"><span class="metric-caption">Last delivery</span><strong>{% if summary['last_sent_at'] %}<time class="js-local-datetime" datetime="{{ summary['last_sent_at'] }}">{{ summary['last_sent_at'] }}</time>{% else %}Not yet{% endif %}</strong><p>{% if connection.get('telegram.connection.checked_at') %}Connection checked <time class="js-local-datetime" datetime="{{ connection.get('telegram.connection.checked_at') }}">{{ connection.get('telegram.connection.checked_at') }}</time>{% else %}Run a connection check when setup is complete.{% endif %}</p></article>
+  <article class="telegram-status-card"><span class="metric-caption">Last delivery</span><strong>{% if summary['last_sent_at'] %}<time class="js-local-datetime" datetime="{{ summary['last_sent_at'] }}">{{ summary['last_sent_at']|date_display }}</time>{% else %}Not yet{% endif %}</strong><p>{% if connection.get('telegram.connection.checked_at') %}Connection checked <time class="js-local-datetime" datetime="{{ connection.get('telegram.connection.checked_at') }}">{{ connection.get('telegram.connection.checked_at')|date_display }}</time>{% else %}Run a connection check when setup is complete.{% endif %}</p></article>
 </section>
 
 <div class="telegram-layout">
@@ -39,7 +39,7 @@
 
     <section class="detail-panel telegram-queue">
       <div class="panel-heading"><div><p class="eyebrow">Delivery queue</p><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
-      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% else %}Points balance check{% endif %}</strong><small>Due {{ reminder.due_on }}{% if reminder.last_error %} · Retry {{ reminder.attempts }}{% endif %}</small></div><span class="event-amount">{{ reminder.kind|replace('_',' ') }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications are queued yet. Reminders appear after cards and points accounts have relevant dates.</p></div>{% endfor %}</div>
+      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% else %}Points balance check{% endif %}</strong><small>Due {{ reminder.due_on|date_display }}{% if reminder.last_error %} · Retry {{ reminder.attempts }}{% endif %}</small></div><span class="event-amount">{{ reminder.kind|replace('_',' ') }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications are queued yet. Reminders appear after cards and points accounts have relevant dates.</p></div>{% endfor %}</div>
     </section>
   </section>
 
@@ -54,9 +54,9 @@
 
     <section class="detail-panel message-preview">
       <p class="eyebrow">What you receive</p><h2>Plain, actionable messages</h2>
-      <div class="telegram-bubble"><strong>Annual fee</strong><p>UOB One: review the annual fee by 2026-10-01 (fee date 2026-10-31, status upcoming)</p></div>
-      <div class="telegram-bubble"><strong>Waiver follow-up</strong><p>DBS Altitude: follow up on the waiver by 2026-10-08 (fee date 2026-10-01, status waiver requested)</p></div>
-      <div class="telegram-bubble"><strong>Points check</strong><p>UOB UNI$: balance check due 2026-10-20</p></div>
+      <div class="telegram-bubble"><strong>Annual fee</strong><p>UOB One: review the annual fee by 01 Oct 2026 (fee date 31 Oct 2026, status upcoming)</p></div>
+      <div class="telegram-bubble"><strong>Waiver follow-up</strong><p>DBS Altitude: follow up on the waiver by 08 Oct 2026 (fee date 01 Oct 2026, status waiver requested)</p></div>
+      <div class="telegram-bubble"><strong>Points check</strong><p>UOB UNI$: balance check due 20 Oct 2026</p></div>
     </section>
 
     <section class="aside-note"><strong>Bot commands already available</strong><p><span class="mono">/fees</span> shows open fee cycles. <span class="mono">/points</span> lists reward accounts. <span class="mono">/points NAME BALANCE</span> records a new balance.</p></section>

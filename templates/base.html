@@ -8,7 +8,7 @@
   <title>{% block title %}Ledger{% endblock %} · Card Ledger</title>
   <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
 </head>
-<body>
+<body{% if card is defined and card.cancelled_on %} data-archived-card{% endif %}>
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="Card Ledger home">
@@ -16,14 +16,14 @@
         <span class="brand-copy"><strong>Card Ledger</strong><small>quiet control for your wallet</small></span>
       </a>
       <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="primary-nav">
-        <span></span><span></span><span></span><b class="sr-only">Open navigation</b>
+        <span></span><span></span><span></span><b class="sr-only" data-nav-label>Open navigation</b>
       </button>
       <nav class="primary-nav" id="primary-nav" aria-label="Primary navigation">
-        <a href="/" class="{% if active_page|default('') == 'overview' %}is-active{% endif %}"><span class="nav-icon">⌂</span>Overview</a>
-        <a href="/cards" class="{% if active_page|default('') == 'cards' %}is-active{% endif %}"><span class="nav-icon">▣</span>My cards</a>
-        <a href="/points" class="{% if active_page|default('') == 'points' %}is-active{% endif %}"><span class="nav-icon">↗</span>Points</a>
-        <a href="/telegram" class="{% if active_page|default('') == 'telegram' %}is-active{% endif %}"><span class="nav-icon">✦</span>Telegram</a>
-        <a href="/export/cards.csv" class="{% if active_page|default('') == 'export' %}is-active{% endif %}"><span class="nav-icon">↓</span>Export</a>
+        <a href="/" class="{% if active_page|default('') == 'overview' %}is-active{% endif %}"{% if active_page|default('') == 'overview' %} aria-current="page"{% endif %}><span class="nav-icon">⌂</span>Overview</a>
+        <a href="/cards" class="{% if active_page|default('') == 'cards' %}is-active{% endif %}"{% if active_page|default('') == 'cards' %} aria-current="page"{% endif %}><span class="nav-icon">▣</span>My cards</a>
+        <a href="/points" class="{% if active_page|default('') == 'points' %}is-active{% endif %}"{% if active_page|default('') == 'points' %} aria-current="page"{% endif %}><span class="nav-icon">↗</span>Points</a>
+        <a href="/telegram" class="{% if active_page|default('') == 'telegram' %}is-active{% endif %}"{% if active_page|default('') == 'telegram' %} aria-current="page"{% endif %}><span class="nav-icon">✦</span>Telegram</a>
+        <a href="/export/cards.csv" class="{% if active_page|default('') == 'export' %}is-active{% endif %}"{% if active_page|default('') == 'export' %} aria-current="page"{% endif %}><span class="nav-icon">↓</span>Export</a>
       </nav>
       <button class="theme-toggle" type="button" role="switch" data-theme-toggle aria-checked="true" aria-label="Switch to light theme">
         <span class="theme-toggle-icon" data-theme-icon aria-hidden="true">☾</span>

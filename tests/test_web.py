@@ -93,7 +93,9 @@ def test_backup_downloads_use_isolated_snapshots_and_clean_up(tmp_path):
         return destination
     app.state.db.backup = fake_backup
     with TestClient(app) as client:
-        assert client.get("/backup/tracker.db").status_code == 200
+        first = client.get("/backup/tracker.db")
+        assert first.status_code == 200
+        assert re.search(r"filename\*=utf-8''card-keeper-\d{2}%20[A-Z][a-z]{2,8}%20\d{4}\.db", first.headers["content-disposition"])
         assert client.get("/backup/tracker.db").status_code == 200
     assert len(destinations) == 2 and destinations[0] != destinations[1]
     assert not any(destination.exists() for destination in destinations)

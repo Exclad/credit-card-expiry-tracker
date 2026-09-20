@@ -24,15 +24,18 @@
 
   const navToggle = document.querySelector('[data-nav-toggle]');
   const nav = document.querySelector('#primary-nav');
+  const navLabel = navToggle?.querySelector('[data-nav-label]');
   if (navToggle && nav) {
     navToggle.addEventListener('click', () => {
       const open = nav.classList.toggle('is-open');
       navToggle.setAttribute('aria-expanded', String(open));
+      if (navLabel) navLabel.textContent = open ? 'Close navigation' : 'Open navigation';
     });
     document.addEventListener('click', (event) => {
       if (nav.classList.contains('is-open') && !nav.contains(event.target) && !navToggle.contains(event.target)) {
         nav.classList.remove('is-open');
         navToggle.setAttribute('aria-expanded', 'false');
+        if (navLabel) navLabel.textContent = 'Open navigation';
       }
     });
   }
@@ -83,22 +86,33 @@
   document.querySelectorAll('[data-account-select]').forEach((link) => {
     link.addEventListener('click', () => {
       const input = document.querySelector('input[name="account_name"]');
-      if (input) { input.value = link.dataset.accountSelect || ''; input.focus(); }
+      const balance = document.querySelector('input[name="balance"]');
+      if (input) input.value = link.dataset.accountSelect || '';
+      event.preventDefault();
+      history.replaceState(null, '', '#record-points');
+      const form = document.querySelector('#record-points');
+      if (form) form.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (balance) requestAnimationFrame(() => balance.focus({ preventScroll: true }));
     });
   });
 
-  const localDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   document.querySelectorAll('time.js-local-datetime').forEach((time) => {
     const value = time.getAttribute('datetime');
     const parsed = value ? new Date(value) : null;
     if (!parsed || Number.isNaN(parsed.getTime())) return;
-    time.textContent = localDate.format(parsed);
+    const parts = new Intl.DateTimeFormat('en-SG', { day: '2-digit', month: 'short', year: 'numeric' }).formatToParts(parsed);
+    const day = parts.find((part) => part.type === 'day')?.value || '';
+    const monthValue = parts.find((part) => part.type === 'month')?.value || '';
+    const month = /^(?:Sep|Sept)$/.test(monthValue) ? 'Sept' : monthValue;
+    const year = parts.find((part) => part.type === 'year')?.value || '';
+    time.textContent = `${day} ${month} ${year}`;
     time.title = parsed.toISOString();
   });
 
   const feePanel = document.querySelector('.fee-panel');
   const feeStatus = feePanel?.querySelector('.status-pill')?.textContent.trim().toLowerCase();
   const feeActions = feePanel?.querySelector('.fee-actions');
+  if (feeActions && document.body.hasAttribute('data-archived-card')) feeActions.hidden = true;
   if (feeActions && (feeStatus === 'waived' || feeStatus === 'paid')) feeActions.hidden = true;
   feeActions?.querySelectorAll('button').forEach((button) => {
     if (button.textContent.trim().toLowerCase() === 'request waiver') button.textContent = 'Record waiver request';
