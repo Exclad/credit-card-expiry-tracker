@@ -205,7 +205,7 @@ class Tracker:
             conn.execute("INSERT OR IGNORE INTO points_accounts(name,pool_type) VALUES(?,?)", (account_name,pool_type))
             if account_name == "UOB UNI$": conn.execute("UPDATE points_accounts SET pool_type='shared' WHERE name=?",(account_name,))
             account = conn.execute("SELECT id FROM points_accounts WHERE name=?", (account_name,)).fetchone()
-            previous = conn.execute("SELECT balance FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC,id DESC LIMIT 1", (account[0],)).fetchone()
+            previous = conn.execute("SELECT balance FROM points_entries WHERE account_id=? ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1", (account[0],)).fetchone()
             previous_balance = previous[0] if previous else None
             classification = classify_points_delta(previous_balance, balance)
             delta = None if previous_balance is None else balance - previous_balance
@@ -233,8 +233,8 @@ class Tracker:
 
     def points_dashboard(self):
         with self.db.connect() as conn:
-            accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY recorded_at DESC,id DESC LIMIT 1) ORDER BY a.name""").fetchall()
-            history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY recorded_at DESC,e.id DESC LIMIT 100").fetchall()
+            accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) ORDER BY a.name""").fetchall()
+            history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY julianday(recorded_at) DESC,e.id DESC LIMIT 100").fetchall()
             return accounts, history
 
     def resolve_points_import(self, import_id: int, account_name: str) -> None:
@@ -335,7 +335,7 @@ class Tracker:
                     made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
             if preferences["points_enabled"]:
                 for account in conn.execute("SELECT id FROM points_accounts"):
-                    latest = conn.execute("SELECT recorded_at FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC,id DESC LIMIT 1", (account[0],)).fetchone()
+                    latest = conn.execute("SELECT recorded_at FROM points_entries WHERE account_id=? ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1", (account[0],)).fetchone()
                     if latest:
                         due = datetime.fromisoformat(latest[0]).astimezone(self.timezone).date() + timedelta(days=preferences["points_stale_days"])
                         key = f"points:{account[0]}:{due.isoformat()}"
@@ -380,7 +380,7 @@ class Tracker:
                         action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
                         message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
                     else:
-                        item = conn.execute("SELECT a.name,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY recorded_at DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
+                        item = conn.execute("SELECT a.name,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
                         due = datetime.fromisoformat(item['recorded_at']).astimezone(self.timezone).date() + timedelta(days=preferences['points_stale_days']) if item else None
                         if not due or due.isoformat() != row['due_on']:
                             conn.execute("UPDATE reminders SET skipped_at=?,last_error='balance already updated' WHERE id=?", (now_iso(self.timezone), row['id']))

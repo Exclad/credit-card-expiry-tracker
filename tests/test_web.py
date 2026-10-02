@@ -55,7 +55,7 @@ def test_points_page_reports_unresolved_imports_and_card_detail_has_fee_actions(
         detail=client.get(created.headers["location"])
         assert detail.status_code == 200
         assert "Mark charged" in detail.text
-        assert "One shared pool" in client.get("/points").text
+        assert "No points accounts yet" in client.get("/points").text
         with app.state.db.connect() as conn:
             conn.execute("INSERT INTO unresolved_points_imports(source_key,account_hint,balance,provenance) VALUES(?,?,?,?)",("legacy:1","UNI$",100,"{}"))
         points=client.get("/points")

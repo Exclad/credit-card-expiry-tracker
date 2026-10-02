@@ -121,9 +121,14 @@ def test_shared_js_guards_september_and_points_focus(tmp_path):
     assert css.rfind("@media (max-width: 360px) { .points-lead-summary") > css.rfind("@media (max-width: 420px) { .points-lead-summary")
 
 
-def test_dashboard_points_latest_check_formats_timestamp():
-    dashboard = (Path(__file__).parents[1] / "templates" / "dashboard.html").read_text(encoding="utf-8")
-    assert "map(attribute='recorded_at')|select|list|sort|last|default('Not yet')|date_display" in dashboard
+def test_dashboard_latest_reward_movement_formats_timestamp(tmp_path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        client.get('/')
+        app.state.tracker.record_points('Citi Rewards',100,'web')
+        response = client.get('/')
+        assert response.context['latest_entry']['account_name']=='Citi Rewards'
+        assert 'datetime="' + response.context['latest_entry']['recorded_at'] + '"' in response.text
 
 
 def test_cancelled_cards_do_not_schedule_or_deliver_reminders(tracker, db):

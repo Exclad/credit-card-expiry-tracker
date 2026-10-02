@@ -83,11 +83,32 @@
   if (bankInput && previewBank) bankInput.addEventListener('input', () => { previewBank.textContent = bankInput.value || 'Issuer'; });
   if (last4Input && previewLast4) last4Input.addEventListener('input', () => { previewLast4.textContent = last4Input.value ? `•••• ${last4Input.value}` : '•••• ••••'; });
 
+  const accountPicker = document.querySelector('[data-account-picker]');
+  const newAccountField = document.querySelector('[data-new-account]');
+  const updateAccountPicker = () => {
+    if (!accountPicker || !newAccountField) return;
+    const creating = accountPicker.value === 'new';
+    newAccountField.hidden = !creating;
+    const input = newAccountField.querySelector('input');
+    if (input) { input.disabled = !creating; input.required = creating; }
+  };
+  accountPicker?.addEventListener('change', () => {
+    updateAccountPicker();
+    const balance = document.querySelector('input[name="balance"]');
+    if (balance) balance.value = '';
+  });
+  updateAccountPicker();
+
   document.querySelectorAll('[data-account-select]').forEach((link) => {
     link.addEventListener('click', (event) => {
-      const input = document.querySelector('input[name="account_name"]');
+      if (!accountPicker) return;
+      const option = Array.from(accountPicker.options).find((item) => item.dataset.accountName === link.dataset.accountSelect);
+      if (!option) return;
       const balance = document.querySelector('input[name="balance"]');
-      if (input) input.value = link.dataset.accountSelect || '';
+      accountPicker.value = option.value;
+      updateAccountPicker();
+      // A previous account's unsaved balance must not be submitted to this one.
+      if (balance) balance.value = '';
       event.preventDefault();
       history.replaceState(null, '', '#record-points');
       const form = document.querySelector('#record-points');

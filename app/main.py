@@ -10,7 +10,7 @@ import uuid
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -126,6 +126,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def local_today() -> date:
         return datetime.now(cfg.timezone).date()
 
+    def points_context():
+        accounts, history = tracker.points_dashboard()
+        preferences = tracker.telegram_preferences()
+        accounts = [dict(account) for account in accounts]
+        for account in accounts:
+            recorded = datetime.fromisoformat(account['recorded_at']) if account['recorded_at'] else None
+            if recorded and recorded.tzinfo is None:
+                recorded = recorded.replace(tzinfo=cfg.timezone)
+            account['check_due_on'] = (recorded.astimezone(cfg.timezone).date() + timedelta(days=preferences['points_stale_days'])) if recorded else None
+            account['is_stale'] = not recorded or (preferences['points_enabled'] and account['check_due_on'] <= local_today())
+        return {'accounts': accounts, 'history': history, 'preferences': preferences,
+                'latest_entry': history[0] if history else None,
+                'stale_account_count': sum(account['is_stale'] for account in accounts)}
+
     def page(request: Request, template: str, **context):
         return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "submission_key": uuid.uuid4().hex, "asset_version": asset_version, **context})
 
@@ -159,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not row: raise HTTPException(404, "Fee cycle not found")
         detail = tracker.get_card(row[0])
         if not detail: raise HTTPException(404, "Card not found")
+        detail['cycles'].sort(key=lambda row: row['id'] != cycle_id)
         response = page(request, "card_detail.html", active_page="cards", flash={"kind": "error", "message": message}, **detail)
         response.status_code = 422
         return response
@@ -171,13 +186,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tracker.ensure_fee_cycle(card['id'], local_today())
         with db.connect() as conn:
             tags = conn.execute("SELECT DISTINCT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id JOIN cards c ON c.id=ct.card_id WHERE c.cancelled_on IS NULL ORDER BY t.name").fetchall()
-            upcoming = conn.execute("SELECT f.*,c.bank,c.name FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested') ORDER BY f.occurrence_date LIMIT 8").fetchall()
-            open_fee_count = conn.execute("SELECT count(*) FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested')").fetchone()[0]
-            missing_fee_date_count = conn.execute("SELECT count(*) FROM cards WHERE fee_anchor_date IS NULL AND cancelled_on IS NULL").fetchone()[0]
+            upcoming = conn.execute("""SELECT f.*,c.bank,c.name,c.annual_fee_cents,c.image_filename FROM fee_cycles f JOIN cards c ON c.id=f.card_id
+              WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested')
+              AND (c.annual_fee_cents>0 OR f.charged_amount_cents>0 OR f.status!='upcoming')""").fetchall()
             archived_count = conn.execute("SELECT count(*) FROM cards WHERE cancelled_on IS NOT NULL").fetchone()[0]
-        accounts, _ = tracker.points_dashboard()
+        missing_fee_dates = [card for card in total_cards if card['annual_fee_cents'] > 0 and not card['fee_anchor_date']]
+        today = local_today()
+        actions = []
+        for row in upcoming:
+            item = dict(row)
+            action_date = date.fromisoformat(item['next_follow_up_on'] or item['occurrence_date'])
+            if item['status'] == 'charged':
+                action_date = min(action_date, today)
+            item['is_snoozed'] = bool(item['snoozed_until'] and item['snoozed_until'] > today.isoformat())
+            if item['is_snoozed']:
+                action_date = max(action_date, date.fromisoformat(item['snoozed_until']))
+            item['action_on'] = action_date
+            item['days_until'] = (action_date - today).days
+            item['action_label'] = {'waiver_requested': 'Follow up on waiver', 'charged': 'Resolve charged fee'}.get(item['status'], 'Review annual fee')
+            actions.append(item)
+        actions.sort(key=lambda item: (item['action_on'], item['id']))
+        rewards = points_context()
         if view == "cards": return page(request,"cards.html",active_page="cards",cards=cards,total_cards=total_cards,archived_count=archived_count,tags=tags,selected_tag=tag,query=q or "",archived_view=False)
-        return page(request, "dashboard.html", active_page="overview", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, open_fee_count=open_fee_count, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
+        return page(request, "dashboard.html", active_page="overview", cards=total_cards, upcoming=actions[:8],
+                    open_fee_count=len(actions), due_fee_count=sum(item['days_until'] <= 0 for item in actions),
+                    annual_fee_total=sum(card['annual_fee_cents'] for card in total_cards), missing_fee_dates=missing_fee_dates,
+                    points_accounts=rewards['accounts'], latest_entry=rewards['latest_entry'], preferences=rewards['preferences'],
+                    stale_account_count=rewards['stale_account_count'])
 
     @app.get("/cards",response_class=HTMLResponse)
     def cards_page(request: Request,tag: str | None=None,q: str | None=None):
@@ -212,7 +247,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return RedirectResponse(f"/cards/{card_id}", 303)
 
     @app.get("/cards/{card_id}", response_class=HTMLResponse)
-    def card_detail(request: Request, card_id: str):
+    def card_detail(request: Request, card_id: str, cycle: int | None = None):
         detail = tracker.get_card(card_id)
         if not detail: raise HTTPException(404)
         if detail["card"]["cancelled_on"]:
@@ -220,6 +255,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         else:
             tracker.ensure_fee_cycle(card_id, local_today())
             detail = tracker.get_card(card_id)
+            if cycle is not None:
+                selected = next((row for row in detail['cycles'] if row['id'] == cycle), None)
+                if selected is None:
+                    raise HTTPException(404, 'Fee cycle not found for this card')
+                detail['cycles'] = [selected] + [row for row in detail['cycles'] if row['id'] != cycle]
         return page(request, "card_detail.html", active_page="cards", **detail)
 
     @app.get("/cards/{card_id}/edit", response_class=HTMLResponse)
@@ -300,12 +340,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/points", response_class=HTMLResponse)
     def points(request: Request):
-        accounts, history = tracker.points_dashboard()
+        rewards = points_context()
         with db.connect() as conn:
             unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
             unresolved = conn.execute("SELECT u.*,c.bank,c.name card_name FROM unresolved_points_imports u LEFT JOIN cards c ON c.id=u.card_id WHERE u.resolved_account_id IS NULL ORDER BY u.id").fetchall()
         flash = {"kind": "success", "message": "Points balance saved."} if request.query_params.get('result') == 'saved' else None
-        return page(request, "points.html", active_page="points", accounts=accounts, history=history, preferences=tracker.telegram_preferences(), unresolved_points_count=unresolved_points_count, unresolved=unresolved, flash=flash)
+        selected = next((account for account in rewards['accounts'] if account['name'].casefold() == request.query_params.get('account', '').casefold()), None)
+        return page(request, "points.html", active_page="points", **rewards, unresolved_points_count=unresolved_points_count,
+                    unresolved=unresolved, flash=flash, form_values={'account_id': str(selected['id']) if selected else ('new' if not rewards['accounts'] else '')})
 
     @app.post('/points/imports/{import_id}/resolve')
     async def resolve_import(request: Request, import_id: int):
@@ -325,6 +367,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         form = await protected_form(request)
         account_name = str(form.get("account_name") or "").strip()
         try:
+            if 'account_id' in form and form['account_id'] != 'new':
+                account_id = str(form['account_id'])
+                if not account_id.isascii() or not account_id.isdecimal() or int(account_id) > 2**63 - 1:
+                    raise ValueError('Choose a reward account or select Add a new account')
+                with db.connect() as conn:
+                    account = conn.execute('SELECT name FROM points_accounts WHERE id=?', (int(account_id),)).fetchone()
+                if not account:
+                    raise ValueError('This reward account no longer exists. Choose another account')
+                account_name = account['name']
             if not account_name: raise ValueError("Points account name is required")
             try:
                 balance = int(str(form.get("balance") or "").replace(",", ""))

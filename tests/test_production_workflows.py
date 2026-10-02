@@ -116,12 +116,14 @@ def test_dashboard_counts_all_fees_and_uses_latest_points_timestamp(tmp_path):
         tz=app.state.settings.timezone
         app.state.tracker.record_points('A',100,'web',recorded_at=datetime(2026,10,2,tzinfo=tz))
         app.state.tracker.record_points('Z',100,'web',recorded_at=datetime(2026,9,1,tzinfo=tz))
-        html=client.get('/').text
-        assert '<div class="metric-number">10</div>' in html
-        assert '<strong>02 Oct 2026</strong>' in html
+        response=client.get('/')
+        assert response.context['open_fee_count']==10 and len(response.context['upcoming'])==8
+        assert 'Showing 8 of 10 open cycles' in response.text
+        assert response.context['latest_entry']['account_name']=='A'
+        assert '02 Oct 2026' in response.text
 
 
-def test_points_lead_movement_matches_pool_and_reminder_preference(tmp_path):
+def test_points_latest_movement_across_all_accounts_and_reminder_preference(tmp_path):
     app=create_app(settings(tmp_path,start_background_jobs=False))
     with TestClient(app) as client:
         tracker=app.state.tracker; tz=app.state.settings.timezone
@@ -131,8 +133,9 @@ def test_points_lead_movement_matches_pool_and_reminder_preference(tmp_path):
         tracker.record_points('Other',0,'web',recorded_at=datetime(2026,10,2,tzinfo=tz))
         tracker.save_telegram_preferences({'fee_lead_enabled':False,'waiver_repeat_days':7,'points_enabled':True,'points_stale_days':60})
         html=client.get('/points').text
-        lead=html.split('points-lead-summary',1)[1].split('points-summary',1)[0]
-        assert '↑ 50' in lead and '↓ 10' not in lead
+        lead=html.split('class="latest-movement"',1)[1].split('</section>',1)[0]
+        assert '<h2>Other</h2>' in lead and '↓ 10' in lead and '↑ 50' not in lead
+        assert '↑ 50' in html  # Every account retains its own movement.
         assert 'Reminder after 60 days' in html
 
 
