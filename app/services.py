@@ -171,7 +171,11 @@ class Tracker:
                 if amount_value < 0 or amount_value * 100 > _SQLITE_MAX_INTEGER:
                     raise ValueError("Fee amount must be a non-negative amount")
                 amount_cents = int(amount_value * 100)
-            inserted = conn.execute("INSERT OR IGNORE INTO fee_events(cycle_id,status,happened_on,amount_cents,note,idempotency_key) VALUES(?,?,?,?,?,?)", (cycle_id,status,happened_on.isoformat(),amount_cents,note,key)).rowcount
+            estimated = False
+            if status in {'paid', 'waived'} and amount_cents is None:
+                estimated = cycle['charged_amount_cents'] is None
+                amount_cents = cycle['charged_amount_cents'] if not estimated else conn.execute('SELECT annual_fee_cents FROM cards WHERE id=?', (cycle['card_id'],)).fetchone()[0]
+            inserted = conn.execute("INSERT OR IGNORE INTO fee_events(cycle_id,status,happened_on,amount_cents,amount_estimated,note,idempotency_key) VALUES(?,?,?,?,?,?,?)", (cycle_id,status,happened_on.isoformat(),amount_cents,int(estimated),note,key)).rowcount
             if inserted:
                 follow = next_follow_up_on
                 if status == "waiver_requested" and follow is None:
@@ -205,6 +209,8 @@ class Tracker:
             conn.execute("INSERT OR IGNORE INTO points_accounts(name,pool_type) VALUES(?,?)", (account_name,pool_type))
             if account_name == "UOB UNI$": conn.execute("UPDATE points_accounts SET pool_type='shared' WHERE name=?",(account_name,))
             account = conn.execute("SELECT id FROM points_accounts WHERE name=?", (account_name,)).fetchone()
+            if conn.execute('SELECT archived_on FROM points_accounts WHERE id=?', (account[0],)).fetchone()[0]:
+                raise ValueError('Restore this archived reward account before recording a balance')
             previous = conn.execute("SELECT balance FROM points_entries WHERE account_id=? ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1", (account[0],)).fetchone()
             previous_balance = previous[0] if previous else None
             classification = classify_points_delta(previous_balance, balance)
@@ -231,11 +237,128 @@ class Tracker:
                 conn.execute("INSERT OR IGNORE INTO card_points_accounts(card_id,account_id) VALUES(?,?)", (card_id,account_id))
             return account_id
 
-    def points_dashboard(self):
+    def points_dashboard(self, include_archived: bool = False):
         with self.db.connect() as conn:
-            accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) ORDER BY a.name""").fetchall()
-            history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY julianday(recorded_at) DESC,e.id DESC LIMIT 100").fetchall()
+            accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE (? OR a.archived_on IS NULL) ORDER BY a.name""", (include_archived,)).fetchall()
+            history = conn.execute("SELECT e.*,a.name account_name,a.archived_on FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY julianday(recorded_at) DESC,e.id DESC LIMIT 100").fetchall()
             return accounts, history
+
+    def reward_account(self, account_id: int):
+        accounts, _ = self.points_dashboard(include_archived=True)
+        account = next((dict(row) for row in accounts if row['id'] == account_id), None)
+        if not account:
+            raise KeyError('Reward account not found')
+        with self.db.connect() as conn:
+            links = [row[0] for row in conn.execute('SELECT card_id FROM card_points_accounts WHERE account_id=?', (account_id,))]
+            expiries = conn.execute('SELECT * FROM reward_expiries WHERE account_id=? ORDER BY resolution IS NOT NULL,expires_on,id', (account_id,)).fetchall()
+        return {'account': account, 'linked_cards': links, 'expiries': expiries}
+
+    def save_reward_account(self, account_id: int, name: str, pool_type: str, balance_check_days, reminders_enabled: bool, card_ids):
+        name = name.strip()
+        if not name or len(name) > 200:
+            raise ValueError('Account name must contain 1 to 200 characters')
+        name = 'UOB UNI$' if name.casefold() in {'uni$', 'uob uni$'} else name
+        days = _optional_int(balance_check_days, 'Balance check interval', 1, 3650)
+        if pool_type not in {'generic', 'shared'}:
+            raise ValueError('Choose a valid account type')
+        with self.db.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            account = conn.execute('SELECT * FROM points_accounts WHERE id=?', (account_id,)).fetchone()
+            if not account:
+                raise KeyError('Reward account not found')
+            if account['archived_on']:
+                raise ValueError('Restore this account before editing it')
+            if account['name'] == 'UOB UNI$' and name != 'UOB UNI$':
+                raise ValueError('Keep the UOB shared pool named UOB UNI$ to preserve import and bot matching')
+            if conn.execute('SELECT 1 FROM points_accounts WHERE name=? AND id!=?', (name,account_id)).fetchone():
+                raise ValueError('Another reward account already uses this name')
+            card_ids = set(card_ids)
+            if any(not conn.execute('SELECT 1 FROM cards WHERE id=?', (card_id,)).fetchone() for card_id in card_ids):
+                raise ValueError('Select existing cards only')
+            conn.execute('UPDATE points_accounts SET name=?,pool_type=?,balance_check_days=?,reminders_enabled=? WHERE id=?',
+                         (name,'shared' if name == 'UOB UNI$' else pool_type,days,int(reminders_enabled),account_id))
+            conn.execute('DELETE FROM card_points_accounts WHERE account_id=?', (account_id,))
+            conn.executemany('INSERT INTO card_points_accounts(card_id,account_id) VALUES(?,?)', [(card_id,account_id) for card_id in card_ids])
+
+    def archive_reward_account(self, account_id: int, archived: bool):
+        with self.db.connect() as conn:
+            changed = conn.execute('UPDATE points_accounts SET archived_on=? WHERE id=?', (datetime.now(self.timezone).date().isoformat() if archived else None,account_id)).rowcount
+            if not changed:
+                raise KeyError('Reward account not found')
+
+    def save_reward_expiry(self, account_id: int, amount, expires_on: date, note: str = '', *, expiry_id: int | None = None, creation_key: str | None = None):
+        quantity = _optional_int(amount, 'Expiring amount', 1, _SQLITE_MAX_INTEGER)
+        if quantity is None:
+            raise ValueError('Expiring amount is required')
+        if not isinstance(expires_on, date) or len(note) > 1000:
+            raise ValueError('Use a confirmed expiry date and a note of at most 1000 characters')
+        if creation_key and not re.fullmatch(r'[a-f0-9]{32}', creation_key):
+            raise ValueError('Invalid submission. Reload the form and try again')
+        with self.db.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            account = conn.execute('SELECT archived_on FROM points_accounts WHERE id=?', (account_id,)).fetchone()
+            if not account:
+                raise KeyError('Reward account not found')
+            if account[0]:
+                raise ValueError('Restore this account before editing expiries')
+            if not expiry_id and creation_key:
+                existing = conn.execute('SELECT id,account_id FROM reward_expiries WHERE creation_key=?', (creation_key,)).fetchone()
+                if existing:
+                    if existing['account_id'] != account_id:
+                        raise ValueError('This submission belongs to another account. Reload the form')
+                    return existing[0]
+            if expiry_id:
+                existing = conn.execute('SELECT * FROM reward_expiries WHERE id=? AND account_id=?', (expiry_id,account_id)).fetchone()
+                if not existing:
+                    raise KeyError('Reward expiry not found')
+                if existing['resolution']:
+                    raise ValueError('Reopen this expiry before editing it')
+                conn.execute('UPDATE reward_expiries SET amount=?,expires_on=?,note=? WHERE id=?', (quantity,expires_on.isoformat(),note,expiry_id))
+            else:
+                expiry_id = conn.execute('INSERT INTO reward_expiries(account_id,amount,expires_on,note,creation_key) VALUES(?,?,?,?,?)', (account_id,quantity,expires_on.isoformat(),note,creation_key)).lastrowid
+            # A previously resolved/revised reminder may become applicable again.
+            conn.execute("UPDATE reminders SET skipped_at=NULL,last_error=NULL WHERE entity_type='reward_expiry' AND entity_id=? AND sent_at IS NULL", (str(expiry_id),))
+            return expiry_id
+
+    def resolve_reward_expiry(self, account_id: int, expiry_id: int, resolution: str):
+        if resolution not in {'redeemed', 'expired', 'corrected', 'reopen'}:
+            raise ValueError('Choose a valid expiry outcome')
+        with self.db.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            account = conn.execute('SELECT archived_on FROM points_accounts WHERE id=?', (account_id,)).fetchone()
+            if not account:
+                raise KeyError('Reward account not found')
+            if account[0]:
+                raise ValueError('Restore this account before updating expiries')
+            changed = conn.execute('UPDATE reward_expiries SET resolution=?,resolved_on=? WHERE id=? AND account_id=?',
+                                  (None if resolution == 'reopen' else resolution,None if resolution == 'reopen' else datetime.now(self.timezone).date().isoformat(),expiry_id,account_id)).rowcount
+            if not changed:
+                raise KeyError('Reward expiry not found')
+            if resolution == 'reopen':
+                conn.execute("UPDATE reminders SET skipped_at=NULL,last_error=NULL WHERE entity_type='reward_expiry' AND entity_id=? AND sent_at IS NULL", (str(expiry_id),))
+
+    def pending_reward_expiries(self):
+        with self.db.connect() as conn:
+            return conn.execute('SELECT x.*,a.name account_name FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.resolution IS NULL AND a.archived_on IS NULL ORDER BY x.expires_on,x.id').fetchall()
+
+    def fee_outcomes(self, year: int):
+        with self.db.connect() as conn:
+            rows = conn.execute("""SELECT f.id,f.card_id,f.occurrence_date,f.status,c.bank,c.name,
+              CASE WHEN f.status IN ('paid','waived') THEN e.happened_on ELSE f.occurrence_date END report_date,
+              CASE WHEN f.status IN ('paid','waived') THEN e.amount_cents ELSE COALESCE(f.charged_amount_cents,c.annual_fee_cents) END amount_cents,
+              CASE WHEN f.status IN ('paid','waived') THEN e.amount_estimated ELSE f.charged_amount_cents IS NULL END amount_estimated
+              FROM fee_cycles f JOIN cards c ON c.id=f.card_id
+              LEFT JOIN fee_events e ON e.id=(SELECT id FROM fee_events WHERE cycle_id=f.id AND status IN ('paid','waived') ORDER BY happened_on DESC,id DESC LIMIT 1)
+              WHERE (f.status IN ('paid','waived') AND substr(e.happened_on,1,4)=?)
+                 OR (f.status NOT IN ('paid','waived') AND substr(f.occurrence_date,1,4)=? AND c.cancelled_on IS NULL
+                     AND (c.annual_fee_cents>0 OR f.charged_amount_cents>0 OR f.status!='upcoming'))
+              ORDER BY report_date DESC,f.id DESC""", (f'{year:04d}',f'{year:04d}')).fetchall()
+            years = {int(row[0]) for row in conn.execute("SELECT DISTINCT substr(happened_on,1,4) FROM fee_events WHERE status IN ('paid','waived') UNION SELECT DISTINCT substr(occurrence_date,1,4) FROM fee_cycles")}
+        totals = {key: 0 for key in ('paid','waived','unresolved')}
+        for row in rows:
+            totals[row['status'] if row['status'] in {'paid','waived'} else 'unresolved'] += row['amount_cents'] or 0
+        return {'outcomes': rows, 'totals': totals, 'years': sorted(years | {year}, reverse=True),
+                'estimated_count': sum(bool(row['amount_estimated']) for row in rows)}
 
     def resolve_points_import(self, import_id: int, account_name: str) -> None:
         with self.db.connect() as conn:
@@ -280,6 +403,7 @@ class Tracker:
             "waiver_repeat_days": waiver_repeat_days,
             "points_enabled": values.get(prefix + "points_enabled", "1") == "1",
             "points_stale_days": points_stale_days,
+            "expiry_enabled": values.get(prefix + 'expiry_enabled', '1') == '1',
         }
 
     def save_telegram_preferences(self, values: dict) -> dict:
@@ -306,6 +430,7 @@ class Tracker:
             "waiver_repeat_days": str(waiver_repeat_days),
             "points_enabled": "1" if values.get("points_enabled") else "0",
             "points_stale_days": str(points_stale_days),
+            "expiry_enabled": '1' if values.get('expiry_enabled', self.telegram_preferences()['expiry_enabled']) else '0',
         }
         with self.db.connect() as conn:
             for key, value in stored.items():
@@ -334,17 +459,25 @@ class Tracker:
                     key = f"waiver:{cycle[0]}:{cycle[1]}"
                     made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
             if preferences["points_enabled"]:
-                for account in conn.execute("SELECT id FROM points_accounts"):
+                for account in conn.execute("SELECT id,balance_check_days FROM points_accounts WHERE archived_on IS NULL AND reminders_enabled=1"):
                     latest = conn.execute("SELECT recorded_at FROM points_entries WHERE account_id=? ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1", (account[0],)).fetchone()
                     if latest:
-                        due = datetime.fromisoformat(latest[0]).astimezone(self.timezone).date() + timedelta(days=preferences["points_stale_days"])
+                        recorded = datetime.fromisoformat(latest[0])
+                        if recorded.tzinfo is None: recorded = recorded.replace(tzinfo=self.timezone)
+                        due = recorded.astimezone(self.timezone).date() + timedelta(days=account['balance_check_days'] or preferences["points_stale_days"])
                         key = f"points:{account[0]}:{due.isoformat()}"
                         made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
+            if preferences['expiry_enabled']:
+                for expiry in conn.execute('SELECT x.* FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.resolution IS NULL AND a.archived_on IS NULL AND a.reminders_enabled=1'):
+                    for lead in (30,7,0):
+                        due = date.fromordinal(max(1,date.fromisoformat(expiry['expires_on']).toordinal()-lead))
+                        key = f"expiry:{expiry['id']}:{expiry['expires_on']}:{expiry['amount']}:lead:{lead}"
+                        made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('reward_expiry','reward_expiry',?,?,?)", (str(expiry['id']),due.isoformat(),key)).rowcount
         return made
 
     def deliver_due(self, today: date, send: Callable[[str], None], *, send_reminder=None) -> int:
         preferences = self.telegram_preferences()
-        enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"]}
+        enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"], 'reward_expiry': preferences['expiry_enabled']}
         sent = 0
         with self.db.connect() as conn:
             rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER) LEFT JOIN cards c ON f.card_id=c.id
@@ -352,16 +485,31 @@ class Tracker:
         rows = [row for row in rows if enabled.get(row["kind"], False)]
         rows = [row for row in rows if row['kind'] != 'fee_lead' or
                 int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days']]
-        latest_lead = {}
-        for row in rows:
-            if row["kind"] == "fee_lead": latest_lead[row["entity_id"]] = row["id"]
+        eligible = []
         with self.db.connect() as conn:
             for row in rows:
-                later_sent = row['kind'] == 'fee_lead' and conn.execute("SELECT 1 FROM reminders WHERE kind='fee_lead' AND entity_id=? AND due_on>? AND sent_at IS NOT NULL", (row['entity_id'],row['due_on'])).fetchone()
-                if row["kind"] == "fee_lead" and (latest_lead[row["entity_id"]] != row["id"] or later_sent):
+                if row['kind'] == 'reward_expiry':
+                    item = conn.execute('SELECT x.*,a.archived_on,a.reminders_enabled FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.id=?', (row['entity_id'],)).fetchone()
+                    if item and (item['archived_on'] or not item['reminders_enabled']):
+                        continue
+                    prefix = f"expiry:{item['id']}:{item['expires_on']}:{item['amount']}:lead:" if item else ''
+                    if not item or item['resolution'] or not row['dedupe_key'].startswith(prefix):
+                        conn.execute("UPDATE reminders SET skipped_at=?,last_error='expiry no longer applicable' WHERE id=?", (now_iso(self.timezone),row['id']))
+                        continue
+                eligible.append(row)
+        rows = eligible
+        latest_lead = {}
+        for row in rows:
+            if row['kind'] in {'fee_lead','reward_expiry'}: latest_lead[(row['kind'],row['entity_id'])] = row['id']
+        with self.db.connect() as conn:
+            for row in rows:
+                key = (row['kind'],row['entity_id'])
+                prefix = row['dedupe_key'].rsplit(':',1)[0] + ':%'
+                later_sent = row['kind'] in {'fee_lead','reward_expiry'} and conn.execute("SELECT 1 FROM reminders WHERE kind=? AND entity_id=? AND due_on>? AND sent_at IS NOT NULL AND dedupe_key LIKE ?", (row['kind'],row['entity_id'],row['due_on'],prefix)).fetchone()
+                if row['kind'] in {'fee_lead','reward_expiry'} and (latest_lead[key] != row['id'] or later_sent):
                     conn.execute("UPDATE reminders SET skipped_at=?,last_error='superseded by later threshold' WHERE id=?",(now_iso(self.timezone),row["id"]))
-                    latest_lead[row['entity_id']] = None if later_sent else latest_lead[row['entity_id']]
-        rows = [row for row in rows if row["kind"] != "fee_lead" or latest_lead[row["entity_id"]] == row["id"]]
+                    latest_lead[key] = None if later_sent else latest_lead[key]
+        rows = [row for row in rows if row['kind'] not in {'fee_lead','reward_expiry'} or latest_lead[(row['kind'],row['entity_id'])] == row['id']]
         for row in rows:
             try:
                 with self.db.connect() as conn:
@@ -379,9 +527,22 @@ class Tracker:
                             continue
                         action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
                         message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
+                    elif row['entity_type'] == 'reward_expiry':
+                        item = conn.execute('SELECT x.*,a.name,a.archived_on,a.reminders_enabled FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.id=?', (row['entity_id'],)).fetchone()
+                        if item and (item['archived_on'] or not item['reminders_enabled']):
+                            continue
+                        prefix = f"expiry:{item['id']}:{item['expires_on']}:{item['amount']}:lead:" if item else ''
+                        if not item or item['resolution'] or not row['dedupe_key'].startswith(prefix):
+                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='expiry no longer applicable' WHERE id=?", (now_iso(self.timezone),row['id']))
+                            continue
+                        message = f"{item['name']}: {item['amount']:,} rewards expire on {item['expires_on']}. Confirm redemption or expiry in the ledger; the balance is unchanged."
                     else:
-                        item = conn.execute("SELECT a.name,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
-                        due = datetime.fromisoformat(item['recorded_at']).astimezone(self.timezone).date() + timedelta(days=preferences['points_stale_days']) if item else None
+                        item = conn.execute("SELECT a.name,a.archived_on,a.reminders_enabled,a.balance_check_days,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
+                        if item and (item['archived_on'] or not item['reminders_enabled']):
+                            continue
+                        recorded = datetime.fromisoformat(item['recorded_at']) if item else None
+                        if recorded and recorded.tzinfo is None: recorded = recorded.replace(tzinfo=self.timezone)
+                        due = recorded.astimezone(self.timezone).date() + timedelta(days=item['balance_check_days'] or preferences['points_stale_days']) if recorded else None
                         if not due or due.isoformat() != row['due_on']:
                             conn.execute("UPDATE reminders SET skipped_at=?,last_error='balance already updated' WHERE id=?", (now_iso(self.timezone), row['id']))
                             continue

@@ -86,6 +86,22 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-created.html
           grep -q 'CI Smoke Card' /tmp/card-ledger-created.html
 
+          reward_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cookie "$cookie_jar" --request POST http://127.0.0.1:12012/points \
+            --data-urlencode "csrf_token=$csrf_token" --data-urlencode 'account_id=new' \
+            --data-urlencode 'account_name=CI Rewards' --data-urlencode 'balance=1000')
+          test "$reward_status" = 303
+          curl --fail --silent --show-error http://127.0.0.1:12012/points/accounts/1 > /tmp/card-ledger-account.html
+          grep -q 'Account settings' /tmp/card-ledger-account.html
+          expiry_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cookie "$cookie_jar" --request POST http://127.0.0.1:12012/points/accounts/1/expiries/save \
+            --data-urlencode "csrf_token=$csrf_token" --data-urlencode 'amount=100' \
+            --data-urlencode 'expires_on=2030-12-31' --data-urlencode 'note=CI confirmed expiry' \
+            --data-urlencode 'submission_key=0123456789abcdef0123456789abcdef')
+          test "$expiry_status" = 303
+          curl --fail --silent --show-error http://127.0.0.1:12012/fees > /tmp/card-ledger-fees.html
+          grep -q 'Fee outcomes' /tmp/card-ledger-fees.html
+
           docker compose restart tracker
           for attempt in $(seq 1 30); do
             if curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-after-restart.html; then
@@ -98,6 +114,9 @@ jobs:
             sleep 2
           done
           grep -q 'CI Smoke Card' /tmp/card-ledger-after-restart.html
+          curl --fail --silent --show-error http://127.0.0.1:12012/points/accounts/1 > /tmp/card-ledger-account-after-restart.html
+          grep -q 'CI confirmed expiry' /tmp/card-ledger-account-after-restart.html
+          grep -q 'CI Rewards' /tmp/card-ledger-account-after-restart.html
 
           # Verify the opt-in host bind uses the same /data contract and persists
           # both SQLite data and card images. The default named-volume case above

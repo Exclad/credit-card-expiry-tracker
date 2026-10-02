@@ -85,6 +85,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings, app.state.db, app.state.tracker = cfg, db, tracker
     templates = Jinja2Templates(directory=ROOT / "templates")
     templates.env.filters["date_display"] = display_date
+    templates.env.filters['cents_display'] = lambda value: f'{int(value or 0) // 100:,}.{int(value or 0) % 100:02d}'
     static = ROOT / "static"
     static.mkdir(exist_ok=True)
     asset_version = hashlib.sha256(
@@ -130,14 +131,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         accounts, history = tracker.points_dashboard()
         preferences = tracker.telegram_preferences()
         accounts = [dict(account) for account in accounts]
+        expiries = tracker.pending_reward_expiries()
         for account in accounts:
             recorded = datetime.fromisoformat(account['recorded_at']) if account['recorded_at'] else None
             if recorded and recorded.tzinfo is None:
                 recorded = recorded.replace(tzinfo=cfg.timezone)
-            account['check_due_on'] = (recorded.astimezone(cfg.timezone).date() + timedelta(days=preferences['points_stale_days'])) if recorded else None
-            account['is_stale'] = not recorded or (preferences['points_enabled'] and account['check_due_on'] <= local_today())
+            account['check_due_on'] = (recorded.astimezone(cfg.timezone).date() + timedelta(days=account['balance_check_days'] or preferences['points_stale_days'])) if recorded else None
+            account['is_stale'] = not recorded or (preferences['points_enabled'] and account['reminders_enabled'] and account['check_due_on'] <= local_today())
+            account['next_expiry'] = next((row for row in expiries if row['account_id'] == account['id']), None)
         return {'accounts': accounts, 'history': history, 'preferences': preferences,
-                'latest_entry': history[0] if history else None,
+                'expiries': expiries, 'latest_entry': next((row for row in history if not row['archived_on']), None),
                 'stale_account_count': sum(account['is_stale'] for account in accounts)}
 
     def page(request: Request, template: str, **context):
@@ -346,8 +349,93 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             unresolved = conn.execute("SELECT u.*,c.bank,c.name card_name FROM unresolved_points_imports u LEFT JOIN cards c ON c.id=u.card_id WHERE u.resolved_account_id IS NULL ORDER BY u.id").fetchall()
         flash = {"kind": "success", "message": "Points balance saved."} if request.query_params.get('result') == 'saved' else None
         selected = next((account for account in rewards['accounts'] if account['name'].casefold() == request.query_params.get('account', '').casefold()), None)
-        return page(request, "points.html", active_page="points", **rewards, unresolved_points_count=unresolved_points_count,
+        archived_accounts = [row for row in tracker.points_dashboard(include_archived=True)[0] if row['archived_on']]
+        return page(request, "points.html", active_page="points", **rewards, archived_accounts=archived_accounts, unresolved_points_count=unresolved_points_count,
                     unresolved=unresolved, flash=flash, form_values={'account_id': str(selected['id']) if selected else ('new' if not rewards['accounts'] else '')})
+
+    def reward_account_page(request, account_id, *, flash=None, form_values=None, expiry_values=None, status_code=200):
+        try:
+            detail = tracker.reward_account(account_id)
+        except KeyError:
+            raise HTTPException(404, 'Reward account not found') from None
+        expiry_total = sum(row['amount'] for row in detail['expiries'] if not row['resolution'])
+        return templates.TemplateResponse(request=request, name='reward_account.html', status_code=status_code,
+            context={'settings':cfg,'today':local_today(),'csrf_token':request.state.csrf_token,'submission_key':uuid.uuid4().hex,
+                     'asset_version':asset_version,'active_page':'points',**detail,'cards':tracker.list_cards(scope='all'),
+                     'preferences':tracker.telegram_preferences(),'expiry_total':expiry_total,'flash':flash,
+                     'form_values':form_values,'expiry_values':expiry_values or {}})
+
+    @app.get('/points/accounts/{account_id}', response_class=HTMLResponse)
+    def reward_account(request: Request, account_id: int):
+        message = {'saved':'Reward account saved.','archived':'Account archived; balances and history are preserved.',
+                   'restored':'Reward account restored.','expiry-saved':'Confirmed expiry saved.','resolved':'Expiry updated. Your recorded balance is unchanged.'}.get(request.query_params.get('result'))
+        return reward_account_page(request,account_id,flash={'kind':'success','message':message} if message else None)
+
+    @app.post('/points/accounts/{account_id}')
+    async def reward_account_save(request: Request, account_id: int):
+        form = await protected_form(request)
+        reward_account_page(request,account_id)
+        try:
+            tracker.save_reward_account(account_id,str(form.get('name') or ''),str(form.get('pool_type') or ''),
+                                        form.get('balance_check_days'),form.get('reminders_enabled') == 'on',form.getlist('card_ids'))
+        except ValueError as exc:
+            values = dict(form); values['card_ids'] = form.getlist('card_ids')
+            return reward_account_page(request,account_id,flash={'kind':'error','message':str(exc)},form_values=values,status_code=422)
+        return RedirectResponse(f'/points/accounts/{account_id}?result=saved',303)
+
+    @app.post('/points/accounts/{account_id}/{action}')
+    async def reward_account_archive(request: Request, account_id: int, action: str):
+        await protected_form(request)
+        reward_account_page(request,account_id)
+        if action not in {'archive','restore'}:
+            raise HTTPException(404)
+        tracker.archive_reward_account(account_id,action == 'archive')
+        return RedirectResponse(f'/points/accounts/{account_id}?result={"archived" if action == "archive" else "restored"}',303)
+
+    @app.post('/points/accounts/{account_id}/expiries/save')
+    async def reward_expiry_save(request: Request, account_id: int):
+        form = await protected_form(request)
+        reward_account_page(request,account_id)
+        try:
+            expiry_id = int(form['expiry_id']) if form.get('expiry_id') else None
+            if expiry_id is not None and not 1 <= expiry_id <= 2**63-1:
+                raise ValueError('Invalid expiry record')
+            tracker.save_reward_expiry(account_id,form.get('amount'),parse_user_date(form.get('expires_on')),str(form.get('note') or ''),
+                                       expiry_id=expiry_id,creation_key=str(form.get('submission_key') or '') or None)
+        except KeyError:
+            raise HTTPException(404,'Reward expiry not found') from None
+        except ValueError as exc:
+            return reward_account_page(request,account_id,flash={'kind':'error','message':str(exc)},expiry_values=dict(form),status_code=422)
+        return RedirectResponse(f'/points/accounts/{account_id}?result=expiry-saved#expiries',303)
+
+    @app.post('/points/accounts/{account_id}/expiries/{expiry_id}/resolve')
+    async def reward_expiry_resolve(request: Request, account_id: int, expiry_id: int):
+        form = await protected_form(request)
+        reward_account_page(request,account_id)
+        if not 1 <= expiry_id <= 2**63-1: raise HTTPException(404)
+        try:
+            tracker.resolve_reward_expiry(account_id,expiry_id,str(form.get('resolution') or ''))
+        except KeyError:
+            raise HTTPException(404,'Reward expiry not found') from None
+        except ValueError as exc:
+            return reward_account_page(request,account_id,flash={'kind':'error','message':str(exc)},status_code=422)
+        return RedirectResponse(f'/points/accounts/{account_id}?result=resolved#expiries',303)
+
+    @app.get('/fees', response_class=HTMLResponse)
+    def fee_outcomes(request: Request):
+        year = local_today().year
+        error = None
+        try:
+            year = int(request.query_params.get('year',year))
+            if not 1 <= year <= 9999: raise ValueError
+        except ValueError:
+            year = local_today().year; error = 'Choose a year from 1 to 9999'
+        # Include current cycles even if this is the first page visited after startup.
+        for card in tracker.list_cards(): tracker.ensure_fee_cycle(card['id'],local_today())
+        response = page(request,'fee_outcomes.html',active_page='overview',year=year,**tracker.fee_outcomes(year),
+                        flash={'kind':'error','message':error} if error else None)
+        if error: response.status_code = 422
+        return response
 
     @app.post('/points/imports/{import_id}/resolve')
     async def resolve_import(request: Request, import_id: int):
@@ -426,8 +514,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             upcoming = conn.execute("""SELECT r.kind,r.due_on,r.attempts,r.last_error,r.next_attempt_at,
               CASE WHEN r.entity_type='fee_cycle' THEN c.bank || ' ' || c.name ELSE a.name END entity_name
               FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
-              LEFT JOIN cards c ON c.id=f.card_id LEFT JOIN points_accounts a ON r.entity_type='points_account' AND a.id=CAST(r.entity_id AS INTEGER)
+              LEFT JOIN cards c ON c.id=f.card_id LEFT JOIN reward_expiries x ON r.entity_type='reward_expiry' AND x.id=CAST(r.entity_id AS INTEGER)
+              LEFT JOIN points_accounts a ON (r.entity_type='points_account' AND a.id=CAST(r.entity_id AS INTEGER)) OR (r.entity_type='reward_expiry' AND a.id=x.account_id)
               WHERE r.sent_at IS NULL AND r.skipped_at IS NULL AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL)
+              AND (a.id IS NULL OR (a.archived_on IS NULL AND a.reminders_enabled=1)) AND (x.id IS NULL OR x.resolution IS NULL)
               ORDER BY r.due_on,r.id LIMIT 8""").fetchall()
             connection = {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.connection.%'")}
             worker = {row['key'].removeprefix('telegram.worker.'): row['value'] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.worker.%'")}
@@ -457,6 +547,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "waiver_repeat_days": form.get("waiver_repeat_days"),
                 "points_enabled": form.get("points_enabled") == "on",
                 "points_stale_days": form.get("points_stale_days"),
+                "expiry_enabled": form.get('expiry_enabled') == 'on',
             })
         except ValueError as exc:
             response = telegram_dashboard(request)

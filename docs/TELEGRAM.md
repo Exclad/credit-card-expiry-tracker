@@ -15,6 +15,8 @@ When `TELEGRAM_WEBHOOK_SECRET` is configured, inbound commands use the authentic
 - Annual fee: exact anniversary date, nonzero fee, active card, selected lead thresholds (30/14/7 days by default). Month-only legacy dates never produce exact reminders. Resolved or charged cycles do not send advance-fee prompts. Only the latest overdue threshold is sent after downtime; older thresholds are skipped.
 - Waiver: unresolved waiver-requested cycle, initial follow-up at the configured cadence (7 days by default). After a successful delayed send, the next follow-up is scheduled from the actual delivery date, preventing daily catch-up spam.
 - Points: last recorded balance plus the configured stale interval (31 days by default). Dates are calculated in `APP_TIMEZONE`, including Singapore midnight timestamps. Updating the balance invalidates an older prompt. A stale reminder sends once for that recorded balance.
+- Reward expiry: confirmed amount/date, 30-day, 7-day and date-of-expiry thresholds. Only the latest missed threshold sends after downtime. Edited facts invalidate old prompts; resolved expiries stop sending. Global expiry settings and account reminder controls apply. See [reward semantics](REWARDS.md).
+- Account controls: balance-check intervals may override the global default. Reminder-disabled and archived accounts pause both balance checks and expiry alerts; restoration retains history and delivery dedupe.
 - Snooze: persisted on the fee cycle. Web inputs require a future date. Archived cards pause fee delivery and can be restored with their history.
 
 ## Retries and observability

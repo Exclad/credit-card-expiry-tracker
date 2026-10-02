@@ -35,12 +35,13 @@
         <label class="field compact-field"><span>Consider a balance stale after</span><select name="points_stale_days">{% for day in [14,31,60,90] %}<option value="{{ day }}" {% if day == preferences.points_stale_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
       </fieldset>
 
+      <fieldset class="notification-setting"><legend><label class="toggle-row"><input type="checkbox" name="expiry_enabled" {% if preferences.expiry_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Reward expiry alerts</strong><small>Confirmed expiry amounts: 30 days before, 7 days before and on the date. Account reminder settings also apply.</small></span></label></legend></fieldset>
       <div class="settings-submit"><button class="button button-primary" type="submit">Save notification settings</button><span>Changes apply to the next scheduling pass.</span></div>
     </form>
 
     <section class="detail-panel telegram-queue">
       <div class="panel-heading"><div><p class="eyebrow">Delivery queue</p><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
-      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% else %}Points balance check{% endif %}</strong><p>{{ reminder.entity_name or 'Account unavailable' }}</p><small>Due {{ reminder.due_on|date_display }}{% if reminder.last_error %} · Attempt {{ reminder.attempts }}{% if reminder.next_attempt_at %} · Next retry <time class="js-local-datetime" datetime="{{ reminder.next_attempt_at }}">{{ reminder.next_attempt_at|date_display }}</time>{% endif %}{% endif %}</small></div><span class="event-amount">{{ 'Retry pending' if reminder.last_error else 'Scheduled' }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications queued.</p><span class="muted">Annual fees need an exact anniversary date. Points checks need a recorded balance. The delivery worker must be active.</span></div>{% endfor %}</div>
+      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% elif reminder.kind == 'reward_expiry' %}Reward expiry{% else %}Points balance check{% endif %}</strong><p>{{ reminder.entity_name or 'Account unavailable' }}</p><small>Due {{ reminder.due_on|date_display }}{% if reminder.last_error %} · Attempt {{ reminder.attempts }}{% if reminder.next_attempt_at %} · Next retry <time class="js-local-datetime" datetime="{{ reminder.next_attempt_at }}">{{ reminder.next_attempt_at|date_display }}</time>{% endif %}{% endif %}</small></div><span class="event-amount">{{ 'Retry pending' if reminder.last_error else 'Scheduled' }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications queued.</p><span class="muted">Annual fees need an exact anniversary date. Points checks need a recorded balance. Expiry alerts need a confirmed amount and date. The delivery worker must be active.</span></div>{% endfor %}</div>
     </section>
   </section>
 
@@ -58,6 +59,7 @@
       <div class="telegram-bubble"><strong>Annual fee</strong><p>UOB One: review the annual fee by 01 Oct 2026 (fee date 31 Oct 2026, status upcoming)</p></div>
       <div class="telegram-bubble"><strong>Waiver follow-up</strong><p>DBS Altitude: follow up on the waiver by 08 Oct 2026 (fee date 01 Oct 2026, status waiver requested)</p></div>
       <div class="telegram-bubble"><strong>Points check</strong><p>UOB UNI$: balance check due 20 Oct 2026</p></div>
+      <div class="telegram-bubble"><strong>Reward expiry</strong><p>Citi Rewards Points: 12,000 rewards expire on 31 Oct 2026. Confirm the outcome and record your current balance separately.</p></div>
     </section>
 
     <section class="aside-note"><strong>Bot commands already available</strong><p><span class="mono">/fees</span> shows open fee cycles. <span class="mono">/points</span> lists reward accounts. <span class="mono">/points NAME BALANCE</span> records a new balance.</p></section>

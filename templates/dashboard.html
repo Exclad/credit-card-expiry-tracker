@@ -9,7 +9,7 @@
 
 <section class="ledger-stats" aria-label="Portfolio summary">
   <a class="ledger-stat" href="/cards"><span>Active cards</span><strong>{{ cards|length }}</strong><small>View your portfolio →</small></a>
-  <div class="ledger-stat"><span>Annual fees</span><strong class="stat-money"><small>{{ settings.currency }}</small> {{ '{:,.2f}'.format(annual_fee_total / 100) }}</strong><small>Across active cards · before waivers</small></div>
+  <a href="/fees" class="ledger-stat"><span>Annual fees</span><strong class="stat-money"><small>{{ settings.currency }}</small> {{ '{:,.2f}'.format(annual_fee_total / 100) }}</strong><small>Across active cards · before waivers</small><small class="text-link">View fee outcomes &rarr;</small></a>
   <a class="ledger-stat {{ 'stat-attention' if due_fee_count else '' }}" href="#fee-actions"><span>Open fee actions</span><strong>{{ open_fee_count }}</strong><small>{{ due_fee_count }} due now</small></a>
   <a class="ledger-stat" href="/points"><span>Reward accounts</span><strong>{{ points_accounts|length }}</strong><small>{{ stale_account_count }} due for a balance check</small></a>
 </section>

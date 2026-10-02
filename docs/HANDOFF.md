@@ -14,6 +14,8 @@ New card and points form submissions are replay-safe. Duplicate tags are accepte
 
 Overview and points now share account-neutral reward cards. Latest movement uses the newest entry across all accounts, including mixed timestamp offsets. Native balance selectors use existing account IDs and support new accounts. The overview shows fee amounts, actual action order, overdue/snoozed states, and missing-date links. Agenda links select the precise fee cycle; saves and errors retain that cycle. Fee-free cards are excluded from upcoming fee work and missing-date prompts.
 
+Reward accounts support renaming, card links, reminder overrides and archive/restore. Confirmed expiry amounts have editable dates, reversible resolution and 30/7/date Telegram alerts. Yearly fee outcomes distinguish actual amounts from estimated snapshots and preserve archived-card history. See [REWARDS.md](REWARDS.md) for calculation and migration semantics.
+
 ## Validation
 
 The production pass used isolated temporary databases and synthetic cards/imports, a clean virtual environment, automated regression tests, and rendered-browser interactions. It exercised card creation/editing, validation, artwork, filters, archive/restore, fee transitions/snooze/history, points updates/history/import review, notification preferences, navigation/themes, and imported spend/welcome offers. Tests cover polling failures, webhook mode, startup/shutdown/restart, lease takeover, retry/backoff, partial-recipient delivery, skipped counts, migration, timezone boundaries, and replay safety. No secrets or production card records were modified. A generic Telegram connection test was sent successfully through the existing NAS configuration.

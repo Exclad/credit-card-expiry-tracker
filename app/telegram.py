@@ -130,7 +130,7 @@ class BotHandler:
             keyboard={"inline_keyboard":[[{"text":"Fees","callback_data":"menu:fees"},{"text":"Points","callback_data":"menu:points"}]]}
             self.client.send(chat_id,"Card Ledger: review fees or record a reward balance.",keyboard); return True
         if text == "/points":
-            with self.tracker.db.connect() as conn: accounts=conn.execute("SELECT id,name FROM points_accounts ORDER BY name").fetchall()
+            with self.tracker.db.connect() as conn: accounts=conn.execute("SELECT id,name FROM points_accounts WHERE archived_on IS NULL ORDER BY name").fetchall()
             buttons=[[{"text":r["name"],"callback_data":f"points:{r['id']}"}] for r in accounts]
             self.client.send(chat_id,"Choose an account, then use the shown command with the current balance.",{"inline_keyboard":buttons} if buttons else None); return True
         if text == "/fees":
@@ -170,7 +170,7 @@ class BotHandler:
                 account_id = int(parts[1])
             except (TypeError, ValueError):
                 return False
-            with self.tracker.db.connect() as conn: account=conn.execute("SELECT name FROM points_accounts WHERE id=?",(account_id,)).fetchone()
+            with self.tracker.db.connect() as conn: account=conn.execute("SELECT name FROM points_accounts WHERE id=? AND archived_on IS NULL",(account_id,)).fetchone()
             if account: self.client.send(chat_id,f"Reply with /points {account['name']} BALANCE (example: /points {account['name']} 12345).")
             return True
         if data.startswith("fee:"):

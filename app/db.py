@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS reminders(
  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, due_on TEXT NOT NULL,
  dedupe_key TEXT NOT NULL UNIQUE, sent_at TEXT, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_attempt_at TEXT, skipped_at TEXT
 );
+CREATE TABLE IF NOT EXISTS reward_expiries(
+ id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES points_accounts(id),
+ amount INTEGER NOT NULL CHECK(amount > 0), expires_on TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+ resolution TEXT, resolved_on TEXT, creation_key TEXT UNIQUE
+);
 CREATE TABLE IF NOT EXISTS reminder_deliveries(
  reminder_id INTEGER NOT NULL REFERENCES reminders(id) ON DELETE CASCADE,
  recipient TEXT NOT NULL, PRIMARY KEY(reminder_id,recipient)
@@ -81,7 +86,8 @@ class Database:
     def migrate(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
-            additions={"cards":{"creation_key":"TEXT"},"fee_cycles":{"charged_amount_cents":"INTEGER"},"fee_events":{"amount_cents":"INTEGER"},"points_entries":{"cause":"TEXT"},"spend_entries":{"legacy_source_key":"TEXT"},"reminders":{"skipped_at":"TEXT"}}
+            additions={"cards":{"creation_key":"TEXT"},"fee_cycles":{"charged_amount_cents":"INTEGER"},"fee_events":{"amount_cents":"INTEGER", "amount_estimated":"INTEGER NOT NULL DEFAULT 0"},"points_entries":{"cause":"TEXT"},"spend_entries":{"legacy_source_key":"TEXT"},"reminders":{"skipped_at":"TEXT"},
+                       "points_accounts":{"archived_on":"TEXT", "balance_check_days":"INTEGER", "reminders_enabled":"INTEGER NOT NULL DEFAULT 1"}}
             for table,columns in additions.items():
                 existing={row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
                 for name,kind in columns.items():
@@ -90,6 +96,10 @@ class Database:
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cards_creation_key ON cards(creation_key) WHERE creation_key IS NOT NULL")
             conn.execute("UPDATE points_accounts SET pool_type='shared' WHERE name='UOB UNI$' COLLATE NOCASE")
             conn.execute("UPDATE reminders SET skipped_at=sent_at,sent_at=NULL WHERE last_error='superseded by later threshold' AND skipped_at IS NULL")
+            # Snapshot unknown historical outcomes once, clearly marked as estimates.
+            conn.execute("""UPDATE fee_events SET amount_estimated=1,amount_cents=COALESCE(
+              (SELECT COALESCE(f.charged_amount_cents,c.annual_fee_cents) FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=fee_events.cycle_id),0)
+              WHERE status IN ('paid','waived') AND amount_cents IS NULL""")
             conn.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)", (SCHEMA_VERSION,))
 
     def backup(self, destination: Path) -> Path:

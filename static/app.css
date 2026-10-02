@@ -388,6 +388,49 @@ button:disabled:not([data-original-text]) { cursor: not-allowed; }
 .fee-cycle-picker > span { margin-right: 6px; color: var(--ink-muted); }
 .fee-cycle-picker a { padding: 7px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .fee-cycle-picker a[aria-current] { border-color: var(--copper); color: var(--copper-dark); background: var(--copper-soft); }
+.account-workspace { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 28px; align-items: start; }
+.account-workspace > section { min-width: 0; }
+.account-workspace h2 { margin-top: 0; }
+.account-current { min-width: 0; font-size: 30px; overflow-wrap: anywhere; }
+.account-current small { display: block; margin-top: 6px; color: var(--ink-muted); font-size: 14px; font-weight: 400; }
+.ledger-hero h1 { overflow-wrap: anywhere; }
+.account-check { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; font-size: 15px; overflow-wrap: anywhere; }
+.account-check input { flex: 0 0 auto; margin-top: 4px; width: 18px; height: 18px; accent-color: var(--copper); }
+.account-check small { display: block; margin-top: 5px; color: var(--ink-muted); font-size: 13px; }
+.account-links { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: 10px; }
+.account-links legend { padding: 0 6px; font-weight: 600; }
+.account-archive { padding-top: 20px; margin-top: 24px; border-top: 1px solid var(--line); }
+.expiry-item { padding: 18px 0; border-bottom: 1px solid var(--line); }
+.expiry-item-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.expiry-item-heading > strong { font-size: 24px; overflow-wrap: anywhere; min-width: 0; }
+.expiry-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.expiry-resolution { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.expiry-resolution .field { flex: 1 1 180px; min-width: 0; }
+.expiry-edit { margin-top: 16px; }
+.expiry-edit summary, .archived-rewards summary { color: var(--copper-dark); cursor: pointer; padding: 10px 0; font-weight: 600; }
+.expiry-edit .stack-form { padding: 16px 0; }
+.reward-expiry-hint { display: block; margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: var(--amber-soft); color: var(--amber); font-size: 13px; overflow-wrap: anywhere; }
+.reward-grid-compact .reward-expiry-hint { grid-column: 1 / -1; }
+.reward-account-footer { flex-wrap: wrap; }
+.reward-account-footer .reward-manage { margin-left: auto; color: var(--ink-muted); }
+.archived-rewards { margin-top: 24px; }
+.archived-reward { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.archived-reward span { color: var(--ink-muted); font-size: 14px; }
+.expiry-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.expiry-overview a { display: flex; flex-direction: column; gap: 8px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow-wrap: anywhere; }
+.expiry-overview span { color: var(--ink-muted); font-size: 14px; }
+.fee-year { display: flex; align-items: flex-end; gap: 12px; }
+.fee-year .field { min-width: 120px; }
+.fee-outcome-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.outcome-explanation { margin: 24px 0 16px; }
+.outcome-estimate { margin: 0 0 24px; padding: 16px; background: var(--amber-soft); color: var(--amber); border-radius: 10px; }
+.expiry-item .status-waived, .fee-outcomes-table .status-waived { color: var(--sage); background: var(--sage-soft); }
+.expiry-item .status-warning, .fee-outcomes-table .status-upcoming { color: var(--amber); background: var(--amber-soft); }
+@media (max-width: 760px) {
+  .account-workspace, .expiry-overview, .ledger-stats.fee-outcome-stats { grid-template-columns: 1fr; }
+  .account-current { font-size: 24px; }
+  .fee-year { align-self: flex-start; margin-top: 16px; }
+}
 #record-points, #fee-actions { scroll-margin-top: 100px; }
 .agenda-row:focus-visible, .ledger-stat:focus-visible { outline: 2px solid var(--copper); outline-offset: -2px; }
 @media (max-width: 1180px) {

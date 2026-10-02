@@ -60,4 +60,4 @@ Back up `CARD_IMAGE_DIR` separately. The database and images can contain persona
 
 ## Scope
 
-The rebuilt core covers card records and tags, annual-fee recurrence and lifecycle history, reminders, shared reward pools, manual points history, legacy import, and backup/export. Imported spend and welcome-bonus rows are retained for context; spend entry and broader analytics remain deferred. Telegram commands and the optional webhook are disabled unless configured.
+The rebuilt core covers card records and tags, annual-fee recurrence and lifecycle history, yearly fee outcomes, reminders, managed reward pools, manual points history, confirmed reward expiries, legacy import, and backup/export. See [reward and fee rules](docs/REWARDS.md). Imported spend and welcome-bonus rows are retained for context; spend entry and broader analytics remain deferred. Telegram commands and the optional webhook are disabled unless configured.
