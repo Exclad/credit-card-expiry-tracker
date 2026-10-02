@@ -71,6 +71,8 @@ HOST_DATA_DIR=/volume2/docker/credit-card-tracker
 
 Komodo writes this field to `.env` and passes it to Compose with `--env-file`. Add `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `TELEGRAM_WEBHOOK_SECRET` only when Telegram is enabled. Store sensitive values through Komodo variable/secret interpolation instead of committing them to Forgejo.
 
+For scheduled Telegram delivery, set `START_BACKGROUND_JOBS=true`, add the private bot token and chat allowlist, and redeploy. The example above deliberately leaves Telegram disabled. Verify the recent scheduler heartbeat on `/telegram`; a successful test message only verifies the connection. See [Telegram operation](docs/TELEGRAM.md) for polling/webhook and retry behavior.
+
 Leave `DATA_DIR` and `CARD_IMAGE_DIR` out of the Stack environment. `compose.yaml` deliberately sets their in-container values to `/data` and `/data/card_images`.
 
 ## 4. Deploy and verify

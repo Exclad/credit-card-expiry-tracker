@@ -10,3 +10,4 @@
 - Read `docs/UI.md` for durable UI decisions and acceptance dimensions.
 - Read `docs/ADVERSARIAL_REVIEW.md` before changing validation, import, backup, Telegram, or SQLite lease behavior.
 - Read `README.md` and `komodo.md` for Compose, CI, persistent-volume, and Komodo deployment instructions.
+- Read `docs/TELEGRAM.md` for polling timeouts, scheduler independence, retry/idempotency semantics, and deployment diagnostics.

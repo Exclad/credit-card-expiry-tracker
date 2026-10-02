@@ -1,5 +1,5 @@
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -27,7 +27,7 @@ def test_cards_page_renders_empty_portfolio(tmp_path):
         assert response.status_code == 200
         assert "Your portfolio starts here" in response.text
         assert "Add your first card" in response.text
-        assert '<html lang="en" data-theme="dark">' in response.text
+        assert '<html lang="en" data-theme="dark" data-timezone="Asia/Singapore">' in response.text
         assert "Switch to light theme" in response.text
         assert 'role="switch"' in response.text
         assert 'aria-checked="true"' in response.text
@@ -76,7 +76,7 @@ def test_mutation_routes_reject_missing_fields_and_external_redirects(tmp_path):
         cycle=app.state.tracker.get_card(card_id)["cycles"][0]
         missing_status=client.post(f"/fee-cycles/{cycle['id']}/status",data={"csrf_token":token},follow_redirects=False)
         assert missing_status.status_code == 422
-        unsafe=client.post(f"/fee-cycles/{cycle['id']}/snooze",data={"csrf_token":token,"until":"2026-10-02","return_to":"https://evil.example"},follow_redirects=False)
+        unsafe=client.post(f"/fee-cycles/{cycle['id']}/snooze",data={"csrf_token":token,"until":(datetime.now(settings.timezone).date()+timedelta(days=1)).isoformat(),"return_to":"https://evil.example"},follow_redirects=False)
         assert unsafe.status_code == 303 and unsafe.headers["location"] == "/"
         assert client.post("/points",data={"csrf_token":token},follow_redirects=False).status_code == 422
         assert client.post("/points",data={"csrf_token":token,"account_name":"UNI$","balance":"not-a-number"},follow_redirects=False).status_code == 422

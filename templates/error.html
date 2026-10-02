@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ status_code }}{% endblock %}
+{% block content %}
+<section class="empty-state">
+  <p class="eyebrow">{{ status_code }}</p>
+  <h1>{{ 'Page not found' if status_code == 404 else 'Unable to complete this request' }}</h1>
+  <p>{{ message }}</p>
+  <a class="button button-primary" href="/">Back to overview</a>
+</section>
+{% endblock %}

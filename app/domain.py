@@ -13,6 +13,8 @@ def annual_occurrence(anchor: date, year: int) -> date:
 
 
 def next_annual_fee(anchor: date, today: date) -> date:
+    if anchor > today:
+        return anchor
     candidate = annual_occurrence(anchor, today.year)
     return candidate if candidate >= today else annual_occurrence(anchor, today.year + 1)
 

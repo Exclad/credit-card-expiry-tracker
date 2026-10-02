@@ -34,8 +34,8 @@ def test_failed_delivery_is_retained_for_retry(tracker, db):
     def fail(_): raise RuntimeError("offline")
     assert tracker.deliver_due(date(2026, 10, 1), fail) == 0
     with db.connect() as conn:
-        row = conn.execute("SELECT attempts,sent_at,last_error,next_attempt_at FROM reminders WHERE last_error='offline'").fetchone()
-        assert row[0] == 1 and row[1] is None and row[2] == "offline" and row[3]
+        row = conn.execute("SELECT attempts,sent_at,last_error,next_attempt_at FROM reminders WHERE last_error LIKE 'RuntimeError:%'").fetchone()
+        assert row[0] == 1 and row[1] is None and row[2].startswith("RuntimeError:") and row[3]
 
 
 def test_delivery_does_not_hold_writer_lock_during_send(tracker, db):

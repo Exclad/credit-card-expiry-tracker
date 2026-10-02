@@ -1,8 +1,27 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime
-from urllib import parse, request
+from urllib import error, parse, request
+
+
+class TelegramError(RuntimeError):
+    """Actionable error safe to store/display without request URLs or credentials."""
+    def __init__(self, code: int, retry_after: int | None = None):
+        descriptions = {
+            400: "Telegram rejected the request. Check the chat ID and start the bot in that chat.",
+            401: "Telegram rejected the bot token. Check TELEGRAM_BOT_TOKEN and restart the app.",
+            403: "The bot cannot message this chat. Start or unblock the bot and check its permissions.",
+            409: "Telegram polling conflicts with a webhook or another bot worker.",
+            429: "Telegram rate limit reached. Delivery will retry automatically.",
+        }
+        super().__init__(descriptions.get(code, "Telegram is unavailable. Delivery will retry automatically."))
+        self.retry_after = retry_after
+
+
+def safe_delivery_error(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, TelegramError) else f"{type(exc).__name__}: delivery failed; check connectivity and configuration"
 
 
 class TelegramClient:
@@ -33,14 +52,42 @@ class TelegramClient:
             raise RuntimeError("Telegram returned an invalid bot identity")
         return identity
 
+    def send_reminder(self, db, reminder_id: int, text: str) -> None:
+        # Store a fingerprint, never the environment-only chat ID. Partial success
+        # survives retries and restarts without resending to successful recipients.
+        for chat in sorted(self.allowed_chat_ids):
+            recipient = hashlib.sha256(chat.encode()).hexdigest()
+            with db.connect() as conn:
+                done = conn.execute("SELECT 1 FROM reminder_deliveries WHERE reminder_id=? AND recipient=?", (reminder_id, recipient)).fetchone()
+            if done:
+                continue
+            self.send(chat, text)
+            with db.connect() as conn:
+                conn.execute("INSERT OR IGNORE INTO reminder_deliveries(reminder_id,recipient) VALUES(?,?)", (reminder_id, recipient))
+
     def _transport(self, method: str, payload: dict) -> dict:
         body = parse.urlencode(payload).encode()
         req = request.Request(f"https://api.telegram.org/bot{self.token}/{method}", data=body)
-        with request.urlopen(req, timeout=15) as response:
-            result = json.load(response)
+        # Long-poll HTTP timeout must exceed Telegram's server-side wait.
+        timeout = int(payload.get("timeout", 0)) + 10 if method == "getUpdates" else 15
+        try:
+            with request.urlopen(req, timeout=timeout) as response:
+                result = json.load(response)
+        except error.HTTPError as exc:
+            retry_after = None
+            try:
+                parameters = json.load(exc).get("parameters", {})
+                retry_after = int(parameters["retry_after"]) if "retry_after" in parameters else None
+            except (ValueError, TypeError, AttributeError):
+                pass
+            raise TelegramError(exc.code, retry_after) from None
+        except (error.URLError, TimeoutError, OSError):
+            raise TelegramError(503) from None
         if not isinstance(result, dict) or result.get("ok") is not True:
-            description = result.get("description", "Telegram API request failed") if isinstance(result, dict) else "Telegram API returned an invalid response"
-            raise RuntimeError(str(description)[:500])
+            code = result.get("error_code", 503) if isinstance(result, dict) else 503
+            parameters = result.get('parameters', {}) if isinstance(result, dict) else {}
+            retry_after = parameters.get('retry_after') if isinstance(parameters,dict) else None
+            raise TelegramError(code, retry_after if isinstance(retry_after,int) and not isinstance(retry_after,bool) else None)
         return result
 
 
@@ -88,7 +135,7 @@ class BotHandler:
             self.client.send(chat_id,"Choose an account, then use the shown command with the current balance.",{"inline_keyboard":buttons} if buttons else None); return True
         if text == "/fees":
             with self.tracker.db.connect() as conn:
-                rows=conn.execute("SELECT f.id,c.bank,c.name,f.occurrence_date,f.status,f.charged_amount_cents,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.status NOT IN ('waived','paid') ORDER BY f.occurrence_date LIMIT 10").fetchall()
+                rows=conn.execute("SELECT f.id,c.bank,c.name,f.occurrence_date,f.status,f.charged_amount_cents,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status NOT IN ('waived','paid') ORDER BY f.occurrence_date LIMIT 10").fetchall()
             if not rows: self.client.send(chat_id,"No open fee cycles."); return True
             for r in rows:
                 body=f"{r['bank']} {r['name']}\nFee date: {r['occurrence_date']}\nStatus: {r['status'].replace('_',' ')}"
@@ -99,8 +146,15 @@ class BotHandler:
         if points:
             if not valid_update_id:
                 return False
-            name,balance=points; result=self.tracker.record_points(name,balance,"telegram",idempotency_key=f"telegram:{update_id}")
+            name,balance=points
+            try:
+                result=self.tracker.record_points(name,balance,"telegram",idempotency_key=f"telegram:{update_id}")
+            except ValueError as exc:
+                self.client.send(chat_id,str(exc)); return True
             self.client.send(chat_id,f"{name}: {balance:,}; {result['classification']} ({result['delta'] if result['delta'] is not None else 'first entry'})."); return True
+        if text.startswith('/points '):
+            self.client.send(chat_id,'Use /points NAME BALANCE with a non-negative whole number (for example /points UOB UNI$ 12345).')
+            return True
         data=callback.get("data","")
         if not isinstance(data, str):
             return False

@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 from .db import Database
 from .domain import FEE_STATUSES, classify_points_delta, next_annual_fee, parse_money
+from .domain import annual_occurrence
+from .telegram import safe_delivery_error
 
 
 def now_iso(tz: ZoneInfo) -> str:
@@ -70,7 +72,9 @@ class Tracker:
             bonus = conn.execute("SELECT * FROM welcome_bonuses WHERE card_id=?", (card_id,)).fetchone()
             return {"card": card, "tags": tags, "cycles": cycles, "events": events, "spend": spend, "bonus": bonus}
 
-    def save_card(self, values: dict, card_id: str | None = None) -> str:
+    def save_card(self, values: dict, card_id: str | None = None, *, creation_key: str | None = None) -> str:
+        if creation_key and not re.fullmatch(r'[a-f0-9]{32}', creation_key):
+            raise ValueError("Invalid submission. Reload the form and try again")
         card_id = card_id or uuid.uuid4().hex
         stamp = now_iso(self.timezone)
         fee_amount = parse_money(values.get("annual_fee"))
@@ -83,9 +87,9 @@ class Tracker:
         anchor = values.get("fee_anchor_date") or None
         if anchor: date.fromisoformat(anchor)
         last4 = values.get("last4") or None
-        if last4 and not re.fullmatch(r"\d{4}", last4): raise ValueError("Last four digits must contain exactly four digits")
+        if last4 and not re.fullmatch(r"[0-9]{4}", last4): raise ValueError("Last four digits must contain exactly four digits")
         fee_month = _optional_int(values.get("fee_month"), "Fee month", 1, 12)
-        if fee_month is None and anchor:
+        if anchor:
             fee_month = date.fromisoformat(anchor).month
         expiry_month = _optional_int(values.get("expiry_month"), "Expiry month", 1, 12)
         expiry_year = _optional_int(values.get("expiry_year"), "Expiry year", 1, 9999)
@@ -97,13 +101,27 @@ class Tracker:
             raise ValueError("Card image must be a filename")
         tags = [x.strip() for x in values.get("tags", "").split(",") if x.strip()]
         with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if creation_key:
+                existing = conn.execute("SELECT id FROM cards WHERE creation_key=?", (creation_key,)).fetchone()
+                if existing:
+                    return existing[0]
+            previous = conn.execute("SELECT fee_anchor_date FROM cards WHERE id=?", (card_id,)).fetchone()
             conn.execute("""INSERT INTO cards(id,bank,name,annual_fee_cents,fee_anchor_date,fee_month,expiry_month,expiry_year,image_filename,notes,last4,cancelled_on,created_at,updated_at)
               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET bank=excluded.bank,name=excluded.name,annual_fee_cents=excluded.annual_fee_cents,fee_anchor_date=excluded.fee_anchor_date,fee_month=excluded.fee_month,expiry_month=excluded.expiry_month,expiry_year=excluded.expiry_year,image_filename=excluded.image_filename,notes=excluded.notes,last4=excluded.last4,cancelled_on=excluded.cancelled_on,updated_at=excluded.updated_at""",
               (card_id, bank, name, fee, anchor, fee_month, expiry_month, expiry_year, image_filename, values.get("notes", ""), last4, cancelled_on, stamp, stamp))
+            if creation_key:
+                conn.execute("UPDATE cards SET creation_key=? WHERE id=?", (creation_key,card_id))
+            if previous and previous[0] != anchor:
+                for cycle in conn.execute("SELECT id,occurrence_date FROM fee_cycles WHERE card_id=? AND status='upcoming' AND NOT EXISTS(SELECT 1 FROM fee_events WHERE cycle_id=fee_cycles.id)", (card_id,)).fetchall():
+                    if anchor and annual_occurrence(date.fromisoformat(anchor), date.fromisoformat(cycle['occurrence_date']).year).isoformat() == cycle['occurrence_date']:
+                        continue
+                    conn.execute("UPDATE reminders SET skipped_at=?,last_error='fee date changed' WHERE entity_type='fee_cycle' AND entity_id=? AND sent_at IS NULL", (stamp,str(cycle['id'])))
+                    conn.execute("DELETE FROM fee_cycles WHERE id=?", (cycle['id'],))
             conn.execute("DELETE FROM card_tags WHERE card_id=?", (card_id,))
             for tag in tags:
                 conn.execute("INSERT OR IGNORE INTO tags(name) VALUES(?)", (tag,))
-                conn.execute("INSERT INTO card_tags(card_id,tag_id) SELECT ?,id FROM tags WHERE name=?", (card_id, tag))
+                conn.execute("INSERT OR IGNORE INTO card_tags(card_id,tag_id) SELECT ?,id FROM tags WHERE name=?", (card_id, tag))
         return card_id
 
     def delete_card(self, card_id: str) -> bool:
@@ -116,12 +134,22 @@ class Tracker:
 
     def ensure_fee_cycle(self, card_id: str, today: date):
         with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             card = conn.execute("SELECT fee_anchor_date FROM cards WHERE id=?", (card_id,)).fetchone()
             if not card or not card[0]:
                 return None
             occurrence = next_annual_fee(date.fromisoformat(card[0]), today).isoformat()
-            conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card_id, occurrence))
+            self._insert_fee_cycle(conn, card_id, occurrence)
             return conn.execute("SELECT * FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card_id, occurrence)).fetchone()
+
+    @staticmethod
+    def _insert_fee_cycle(conn, card_id: str, occurrence: str):
+        # Retired cycles remain referenced by delivery history. Never reuse those IDs.
+        conn.execute("""INSERT OR IGNORE INTO fee_cycles(id,card_id,occurrence_date,status)
+          SELECT COALESCE(MAX(id),0)+1,?,?,'upcoming' FROM (
+            SELECT id FROM fee_cycles UNION ALL
+            SELECT CAST(entity_id AS INTEGER) FROM reminders WHERE entity_type='fee_cycle'
+          )""", (card_id, occurrence))
 
     def transition_fee(self, cycle_id: int, status: str, happened_on: date, note: str = "", idempotency_key: str | None = None, next_follow_up_on: date | None = None, amount=None):
         if status not in FEE_STATUSES:
@@ -132,6 +160,8 @@ class Tracker:
             cycle = conn.execute("SELECT * FROM fee_cycles WHERE id=?", (cycle_id,)).fetchone()
             if not cycle:
                 raise KeyError("Fee cycle not found")
+            if conn.execute("SELECT cancelled_on FROM cards WHERE id=?", (cycle['card_id'],)).fetchone()[0]:
+                raise ValueError("Archived cards have no active fee actions")
             if conn.execute("SELECT 1 FROM fee_events WHERE idempotency_key=?",(key,)).fetchone(): return False
             allowed={"upcoming":{"charged","waiver_requested","waived","paid"},"charged":{"waiver_requested","waived","paid"},"waiver_requested":{"waived","paid"},"waived":set(),"paid":set()}
             if status not in allowed[cycle["status"]]: raise ValueError(f"Cannot change a {cycle['status'].replace('_',' ')} fee to {status.replace('_',' ')}")
@@ -145,7 +175,7 @@ class Tracker:
             if inserted:
                 follow = next_follow_up_on
                 if status == "waiver_requested" and follow is None:
-                    follow = happened_on + timedelta(days=7)
+                    follow = happened_on + timedelta(days=self.telegram_preferences()["waiver_repeat_days"])
                 conn.execute("UPDATE fee_cycles SET status=?,charged_amount_cents=COALESCE(?,charged_amount_cents),next_follow_up_on=?,snoozed_until=NULL WHERE id=?", (status,amount_cents,follow.isoformat() if follow else None,cycle_id))
             return bool(inserted)
 
@@ -155,6 +185,8 @@ class Tracker:
 
     def record_points(self, account_name: str, balance: int, source: str, recorded_at: datetime | None = None, note: str = "", idempotency_key: str | None = None, cause: str | None = None):
         recorded_at = recorded_at or datetime.now(self.timezone)
+        if recorded_at.tzinfo is None:
+            recorded_at = recorded_at.replace(tzinfo=self.timezone)
         account_name = account_name.strip()
         if not account_name or len(account_name) > 200:
             raise ValueError("Points account name is required and must be reasonably sized")
@@ -165,6 +197,10 @@ class Tracker:
         account_name = "UOB UNI$" if account_name.casefold() in {"uni$", "uob uni$"} else account_name
         with self.db.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if idempotency_key:
+                previous_entry = conn.execute("SELECT delta,classification FROM points_entries WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+                if previous_entry:
+                    return {"inserted": False, "delta": previous_entry['delta'], "classification": previous_entry['classification']}
             pool_type="shared" if account_name == "UOB UNI$" else "generic"
             conn.execute("INSERT OR IGNORE INTO points_accounts(name,pool_type) VALUES(?,?)", (account_name,pool_type))
             if account_name == "UOB UNI$": conn.execute("UPDATE points_accounts SET pool_type='shared' WHERE name=?",(account_name,))
@@ -200,6 +236,22 @@ class Tracker:
             accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY recorded_at DESC,id DESC LIMIT 1) ORDER BY a.name""").fetchall()
             history = conn.execute("SELECT e.*,a.name account_name FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY recorded_at DESC,e.id DESC LIMIT 100").fetchall()
             return accounts, history
+
+    def resolve_points_import(self, import_id: int, account_name: str) -> None:
+        with self.db.connect() as conn:
+            candidate = conn.execute("SELECT * FROM unresolved_points_imports WHERE id=?", (import_id,)).fetchone()
+        if not candidate:
+            raise KeyError("Imported balance not found")
+        if candidate['resolved_account_id'] is not None:
+            return
+        key = f'import-confirmation:{import_id}'
+        self.record_points(account_name, candidate['balance'], 'legacy', idempotency_key=key,
+                           note='Imported balance confirmed as current; original source retained')
+        with self.db.connect() as conn:
+            account_id = conn.execute("SELECT account_id FROM points_entries WHERE idempotency_key=?", (key,)).fetchone()[0]
+            conn.execute("UPDATE unresolved_points_imports SET resolved_account_id=? WHERE id=?", (account_id,import_id))
+            if candidate['card_id']:
+                conn.execute("INSERT OR IGNORE INTO card_points_accounts(card_id,account_id) VALUES(?,?)", (candidate['card_id'],account_id))
 
     def telegram_preferences(self) -> dict:
         defaults = {
@@ -258,7 +310,7 @@ class Tracker:
         with self.db.connect() as conn:
             for key, value in stored.items():
                 conn.execute("INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f"telegram.settings.{key}", value))
-            conn.execute("DELETE FROM reminders WHERE sent_at IS NULL AND kind IN ('fee_lead','waiver_followup','points_stale')")
+            # Preserve dedupe and recipient progress when preferences change.
         return self.telegram_preferences()
 
     def schedule_reminders(self, today: date, lead_days=None) -> int:
@@ -266,11 +318,12 @@ class Tracker:
         lead_days = tuple(lead_days) if lead_days is not None else preferences["fee_lead_days"]
         made = 0
         with self.db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             if preferences["fee_lead_enabled"]:
-                cards = conn.execute("SELECT id,fee_anchor_date FROM cards WHERE fee_anchor_date IS NOT NULL AND cancelled_on IS NULL").fetchall()
+                cards = conn.execute("SELECT id,fee_anchor_date FROM cards WHERE fee_anchor_date IS NOT NULL AND annual_fee_cents>0 AND cancelled_on IS NULL").fetchall()
                 for card in cards:
                     occurrence = next_annual_fee(date.fromisoformat(card[1]), today)
-                    conn.execute("INSERT OR IGNORE INTO fee_cycles(card_id,occurrence_date,status) VALUES(?,?,'upcoming')", (card[0], occurrence.isoformat()))
+                    self._insert_fee_cycle(conn, card[0], occurrence.isoformat())
                     cycle = conn.execute("SELECT id FROM fee_cycles WHERE card_id=? AND occurrence_date=?", (card[0], occurrence.isoformat())).fetchone()
                     for lead in lead_days:
                         due = occurrence - timedelta(days=lead)
@@ -282,53 +335,75 @@ class Tracker:
                     made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (str(cycle[0]),cycle[1],key)).rowcount
             if preferences["points_enabled"]:
                 for account in conn.execute("SELECT id FROM points_accounts"):
-                    latest = conn.execute("SELECT date(recorded_at) FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC LIMIT 1", (account[0],)).fetchone()
+                    latest = conn.execute("SELECT recorded_at FROM points_entries WHERE account_id=? ORDER BY recorded_at DESC,id DESC LIMIT 1", (account[0],)).fetchone()
                     if latest:
-                        due = date.fromisoformat(latest[0]) + timedelta(days=preferences["points_stale_days"])
+                        due = datetime.fromisoformat(latest[0]).astimezone(self.timezone).date() + timedelta(days=preferences["points_stale_days"])
                         key = f"points:{account[0]}:{due.isoformat()}"
                         made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
         return made
 
-    def deliver_due(self, today: date, send: Callable[[str], None]) -> int:
+    def deliver_due(self, today: date, send: Callable[[str], None], *, send_reminder=None) -> int:
         preferences = self.telegram_preferences()
         enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"]}
         sent = 0
         with self.db.connect() as conn:
             rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER) LEFT JOIN cards c ON f.card_id=c.id
-              WHERE r.sent_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
+              WHERE r.sent_at IS NULL AND r.skipped_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on,r.id""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
         rows = [row for row in rows if enabled.get(row["kind"], False)]
+        rows = [row for row in rows if row['kind'] != 'fee_lead' or
+                int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days']]
         latest_lead = {}
         for row in rows:
             if row["kind"] == "fee_lead": latest_lead[row["entity_id"]] = row["id"]
         with self.db.connect() as conn:
             for row in rows:
-                if row["kind"] == "fee_lead" and latest_lead[row["entity_id"]] != row["id"]:
-                    conn.execute("UPDATE reminders SET sent_at=?,last_error='superseded by later threshold' WHERE id=?",(now_iso(self.timezone),row["id"]))
+                later_sent = row['kind'] == 'fee_lead' and conn.execute("SELECT 1 FROM reminders WHERE kind='fee_lead' AND entity_id=? AND due_on>? AND sent_at IS NOT NULL", (row['entity_id'],row['due_on'])).fetchone()
+                if row["kind"] == "fee_lead" and (latest_lead[row["entity_id"]] != row["id"] or later_sent):
+                    conn.execute("UPDATE reminders SET skipped_at=?,last_error='superseded by later threshold' WHERE id=?",(now_iso(self.timezone),row["id"]))
+                    latest_lead[row['entity_id']] = None if later_sent else latest_lead[row['entity_id']]
         rows = [row for row in rows if row["kind"] != "fee_lead" or latest_lead[row["entity_id"]] == row["id"]]
         for row in rows:
             try:
                 with self.db.connect() as conn:
                     if row["entity_type"] == "fee_cycle":
-                        item = conn.execute("SELECT c.bank,c.name,f.occurrence_date,f.status,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?",(row["entity_id"],)).fetchone()
+                        item = conn.execute("SELECT c.bank,c.name,c.fee_anchor_date,c.annual_fee_cents,f.occurrence_date,f.status,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?",(row["entity_id"],)).fetchone()
+                        valid = item and item['status'] not in {'paid','waived'}
+                        if valid and row['kind'] == 'fee_lead':
+                            valid = (item['status'] == 'upcoming' and item['fee_anchor_date'] and item['annual_fee_cents'] > 0
+                                     and annual_occurrence(date.fromisoformat(item['fee_anchor_date']), date.fromisoformat(item['occurrence_date']).year).isoformat() == item['occurrence_date']
+                                     and int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days'])
+                        if valid and row['kind'] == 'waiver_followup':
+                            valid = item['status'] == 'waiver_requested' and item['next_follow_up_on'] == row['due_on']
+                        if not valid:
+                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='no longer applicable' WHERE id=?", (now_iso(self.timezone), row['id']))
+                            continue
                         action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
                         message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
                     else:
-                        item = conn.execute("SELECT name FROM points_accounts WHERE id=?",(row["entity_id"],)).fetchone()
+                        item = conn.execute("SELECT a.name,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY recorded_at DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
+                        due = datetime.fromisoformat(item['recorded_at']).astimezone(self.timezone).date() + timedelta(days=preferences['points_stale_days']) if item else None
+                        if not due or due.isoformat() != row['due_on']:
+                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='balance already updated' WHERE id=?", (now_iso(self.timezone), row['id']))
+                            continue
                         message = f"{item['name']}: balance check due {row['due_on']}"
-                send(message)
+                if send_reminder:
+                    send_reminder(row['id'], message)
+                else:
+                    send(message)
                 with self.db.connect() as conn:
-                    conn.execute("UPDATE reminders SET sent_at=?,attempts=attempts+1,last_error=NULL WHERE id=?", (now_iso(self.timezone),row["id"]))
+                    conn.execute("UPDATE reminders SET sent_at=?,attempts=attempts+1,last_error=NULL,next_attempt_at=NULL WHERE id=?", (now_iso(self.timezone),row["id"]))
                     if row["kind"] == "waiver_followup":
                         cycle = conn.execute("SELECT status FROM fee_cycles WHERE id=?", (row["entity_id"],)).fetchone()
                         if cycle and cycle[0] == "waiver_requested":
-                            next_due = date.fromisoformat(row["due_on"]) + timedelta(days=preferences["waiver_repeat_days"])
+                            next_due = today + timedelta(days=preferences["waiver_repeat_days"])
                             conn.execute("UPDATE fee_cycles SET next_follow_up_on=? WHERE id=?", (next_due.isoformat(),row["entity_id"]))
                             conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('waiver_followup','fee_cycle',?,?,?)", (row["entity_id"],next_due.isoformat(),f"waiver:{row['entity_id']}:{next_due.isoformat()}"))
                 sent += 1
             except Exception as exc:
-                retry = datetime.now(self.timezone) + timedelta(minutes=min(60, 2 ** min(row["attempts"], 5)))
+                delay = max(60 * min(60, 2 ** min(row["attempts"], 6)), getattr(exc, 'retry_after', None) or 0)
+                retry = datetime.now(self.timezone) + timedelta(seconds=delay)
                 with self.db.connect() as conn:
-                    conn.execute("UPDATE reminders SET attempts=attempts+1,last_error=?,next_attempt_at=? WHERE id=?", (str(exc)[:500],retry.isoformat(timespec="seconds"),row["id"]))
+                    conn.execute("UPDATE reminders SET attempts=attempts+1,last_error=?,next_attempt_at=? WHERE id=?", (safe_delivery_error(exc),retry.isoformat(timespec="seconds"),row["id"]))
         return sent
 
 

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 
 def _bool(name: str, default: bool = False) -> bool:
-    return os.getenv(name, str(default)).lower() in {"1", "true", "yes", "on"}
+    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -41,7 +41,7 @@ def load_settings() -> Settings:
         card_image_dir=images,
         legacy_cards_file=Path(cards).resolve() if cards else None,
         legacy_tags_file=Path(tags).resolve() if tags else None,
-        telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN") or None,
+        telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or None,
         telegram_chat_ids=frozenset(x.strip() for x in os.getenv("TELEGRAM_CHAT_ID", "").split(",") if x.strip()),
         telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET") or None,
         app_base_url=os.getenv("APP_BASE_URL", "http://127.0.0.1:12012").rstrip("/"),

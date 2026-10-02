@@ -17,7 +17,7 @@ def run_once() -> int:
         if not cfg.telegram_bot_token or not cfg.telegram_chat_ids:
             return 0
         client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
-        return tracker.deliver_due(today, lambda text: [client.send(chat, text) for chat in cfg.telegram_chat_ids])
+        return tracker.deliver_due(today, lambda text: None, send_reminder=lambda reminder_id, text: client.send_reminder(db, reminder_id, text))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import hmac
 import secrets
 import asyncio
 import uuid
+import logging
+import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -14,6 +16,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,9 +26,10 @@ from .config import Settings, load_settings
 from .db import Database
 from .lease import BackgroundLease
 from .services import Tracker, import_legacy
-from .telegram import BotHandler, TelegramClient
+from .telegram import BotHandler, TelegramClient, safe_delivery_error
 
 ROOT = Path(__file__).resolve().parents[1]
+logger = logging.getLogger(__name__)
 
 
 def parse_user_date(value: object) -> date:
@@ -68,6 +72,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cfg.legacy_cards_file or cfg.legacy_tags_file:
             import_legacy(db, cfg.legacy_cards_file, cfg.legacy_tags_file, cfg.legacy_cards_file.parent / "card_images" if cfg.legacy_cards_file else None, cfg.card_image_dir)
         task = asyncio.create_task(background_loop(cfg,tracker)) if cfg.start_background_jobs else None
+        if not cfg.start_background_jobs and cfg.telegram_bot_token:
+            logger.warning("Telegram is configured but scheduled delivery is disabled: set START_BACKGROUND_JOBS=true")
         try: yield
         finally:
             if task:
@@ -90,6 +96,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def invalid_input(_request: Request, exc: ValueError):
         return JSONResponse({"detail":str(exc)},status_code=422)
 
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException):
+        if 'text/html' in request.headers.get('accept',''):
+            messages = {403: 'This form expired or could not be verified. Reload the page and try again.',
+                        404: 'This page or record could not be found.', 400: 'The request could not be read.'}
+            response = page(request, 'error.html', status_code=exc.status_code,
+                            message=messages.get(exc.status_code, str(exc.detail)))
+            response.status_code = exc.status_code
+            return response
+        return JSONResponse({'detail': exc.detail}, status_code=exc.status_code, headers=exc.headers)
+
     @app.middleware("http")
     async def csrf_cookie(request: Request, call_next):
         token = request.cookies.get("csrf_token") or secrets.token_urlsafe(32)
@@ -110,7 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return datetime.now(cfg.timezone).date()
 
     def page(request: Request, template: str, **context):
-        return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "asset_version": asset_version, **context})
+        return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "submission_key": uuid.uuid4().hex, "asset_version": asset_version, **context})
 
     def image_options():
         return sorted(p.name for p in cfg.card_image_dir.iterdir() if p.is_file() and p.suffix.lower() in {".png",".jpg",".jpeg",".webp"})
@@ -149,15 +166,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, tag: str | None = None, q: str | None = None, view: str | None = None):
         cards = tracker.list_cards(tag, q)
+        total_cards = tracker.list_cards()
+        for card in total_cards:
+            tracker.ensure_fee_cycle(card['id'], local_today())
         with db.connect() as conn:
             tags = conn.execute("SELECT DISTINCT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id JOIN cards c ON c.id=ct.card_id WHERE c.cancelled_on IS NULL ORDER BY t.name").fetchall()
             upcoming = conn.execute("SELECT f.*,c.bank,c.name FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested') ORDER BY f.occurrence_date LIMIT 8").fetchall()
+            open_fee_count = conn.execute("SELECT count(*) FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested')").fetchone()[0]
             missing_fee_date_count = conn.execute("SELECT count(*) FROM cards WHERE fee_anchor_date IS NULL AND cancelled_on IS NULL").fetchone()[0]
             archived_count = conn.execute("SELECT count(*) FROM cards WHERE cancelled_on IS NOT NULL").fetchone()[0]
         accounts, _ = tracker.points_dashboard()
-        total_cards = tracker.list_cards()
         if view == "cards": return page(request,"cards.html",active_page="cards",cards=cards,total_cards=total_cards,archived_count=archived_count,tags=tags,selected_tag=tag,query=q or "",archived_view=False)
-        return page(request, "dashboard.html", active_page="overview", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
+        return page(request, "dashboard.html", active_page="overview", cards=cards, tags=tags, selected_tag=tag, query=q or "", upcoming=upcoming, open_fee_count=open_fee_count, points_accounts=accounts, missing_fee_date_count=missing_fee_date_count)
 
     @app.get("/cards",response_class=HTMLResponse)
     def cards_page(request: Request,tag: str | None=None,q: str | None=None):
@@ -181,9 +201,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             validate_image(values)
             if not values.get("bank") or not values.get("name"):
                 raise ValueError("Bank and card name are required")
+            if not str(values.get('annual_fee') or '').strip():
+                raise ValueError('Annual fee is required; use 0 for a fee-free card')
             for key in ("fee_anchor_date", "cancelled_on"):
                 if values.get(key): values[key] = parse_user_date(values[key]).isoformat()
-            card_id = tracker.save_card(values)
+            card_id = tracker.save_card(values, creation_key=values.get('submission_key') or None)
         except ValueError as exc:
             return card_form_error(request, values, str(exc))
         tracker.ensure_fee_cycle(card_id, local_today())
@@ -193,7 +215,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def card_detail(request: Request, card_id: str):
         detail = tracker.get_card(card_id)
         if not detail: raise HTTPException(404)
-        if detail["card"]["cancelled_on"]: detail["cycles"] = []
+        if detail["card"]["cancelled_on"]:
+            detail["cycles"] = []
+        else:
+            tracker.ensure_fee_cycle(card_id, local_today())
+            detail = tracker.get_card(card_id)
         return page(request, "card_detail.html", active_page="cards", **detail)
 
     @app.get("/cards/{card_id}/edit", response_class=HTMLResponse)
@@ -261,6 +287,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             until = parse_user_date(form.get("until"))
         except ValueError:
             return fee_form_error(request, cycle_id, "Use a valid snooze date such as 21 Sept 2026")
+        if until <= local_today():
+            return fee_form_error(request, cycle_id, 'Choose a future date to snooze this reminder')
         try:
             with db.connect() as conn:
                 archived = conn.execute("SELECT c.cancelled_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?", (cycle_id,)).fetchone()
@@ -275,7 +303,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         accounts, history = tracker.points_dashboard()
         with db.connect() as conn:
             unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
-        return page(request, "points.html", active_page="points", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count)
+            unresolved = conn.execute("SELECT u.*,c.bank,c.name card_name FROM unresolved_points_imports u LEFT JOIN cards c ON c.id=u.card_id WHERE u.resolved_account_id IS NULL ORDER BY u.id").fetchall()
+        flash = {"kind": "success", "message": "Points balance saved."} if request.query_params.get('result') == 'saved' else None
+        return page(request, "points.html", active_page="points", accounts=accounts, history=history, preferences=tracker.telegram_preferences(), unresolved_points_count=unresolved_points_count, unresolved=unresolved, flash=flash)
+
+    @app.post('/points/imports/{import_id}/resolve')
+    async def resolve_import(request: Request, import_id: int):
+        form = await protected_form(request)
+        try:
+            tracker.resolve_points_import(import_id, str(form.get('account_name') or ''))
+        except KeyError:
+            raise HTTPException(404, 'Imported balance not found') from None
+        except ValueError as exc:
+            response = points(request)
+            response.context['flash'] = {'kind':'error','message':str(exc)}
+            return templates.TemplateResponse(request=request, name='points.html', context=response.context, status_code=422)
+        return RedirectResponse('/points?result=saved',303)
 
     @app.post("/points")
     async def points_add(request: Request):
@@ -283,16 +326,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         account_name = str(form.get("account_name") or "").strip()
         try:
             if not account_name: raise ValueError("Points account name is required")
-            balance = int(str(form.get("balance") or "").replace(",", ""))
-            tracker.record_points(account_name, balance, "web", note=str(form.get("note") or ""), cause=str(form.get("cause") or "") or None)
+            try:
+                balance = int(str(form.get("balance") or "").replace(",", ""))
+            except ValueError:
+                raise ValueError("Points balance must be a non-negative whole number") from None
+            tracker.record_points(account_name, balance, "web", note=str(form.get("note") or ""), cause=str(form.get("cause") or "") or None,
+                                  idempotency_key=f"web:points:{form['submission_key']}" if form.get('submission_key') else None)
         except ValueError as exc:
-            accounts, history = tracker.points_dashboard()
-            with db.connect() as conn: unresolved_points_count = conn.execute("SELECT count(*) FROM unresolved_points_imports WHERE resolved_account_id IS NULL").fetchone()[0]
-            response = page(request, "points.html", active_page="points", accounts=accounts, history=history, unresolved_points_count=unresolved_points_count,
-                            flash={"kind": "error", "message": str(exc)}, form_values=dict(form))
-            response.status_code = 422
-            return response
-        return RedirectResponse("/points", 303)
+            response = points(request)
+            response.context.update(flash={"kind": "error", "message": str(exc)}, form_values=dict(form))
+            return templates.TemplateResponse(request=request, name='points.html', context=response.context, status_code=422)
+        return RedirectResponse("/points?result=saved", 303)
 
     @app.get("/images/{filename}")
     def image(filename: str):
@@ -324,38 +368,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with db.connect() as conn:
             summary = conn.execute("""SELECT
               sum(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) sent_count,
-              sum(CASE WHEN sent_at IS NULL THEN 1 ELSE 0 END) pending_count,
-              sum(CASE WHEN sent_at IS NULL AND last_error IS NOT NULL THEN 1 ELSE 0 END) failed_count,
+              sum(CASE WHEN sent_at IS NULL AND skipped_at IS NULL THEN 1 ELSE 0 END) pending_count,
+              sum(CASE WHEN sent_at IS NULL AND skipped_at IS NULL AND last_error IS NOT NULL THEN 1 ELSE 0 END) failed_count,
+              sum(CASE WHEN skipped_at IS NOT NULL THEN 1 ELSE 0 END) skipped_count,
               max(sent_at) last_sent_at FROM reminders""").fetchone()
-            upcoming = conn.execute("""SELECT kind,due_on,attempts,last_error FROM reminders
-              WHERE sent_at IS NULL ORDER BY due_on LIMIT 8""").fetchall()
+            upcoming = conn.execute("""SELECT r.kind,r.due_on,r.attempts,r.last_error,r.next_attempt_at,
+              CASE WHEN r.entity_type='fee_cycle' THEN c.bank || ' ' || c.name ELSE a.name END entity_name
+              FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
+              LEFT JOIN cards c ON c.id=f.card_id LEFT JOIN points_accounts a ON r.entity_type='points_account' AND a.id=CAST(r.entity_id AS INTEGER)
+              WHERE r.sent_at IS NULL AND r.skipped_at IS NULL AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL)
+              ORDER BY r.due_on,r.id LIMIT 8""").fetchall()
             connection = {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.connection.%'")}
+            worker = {row['key'].removeprefix('telegram.worker.'): row['value'] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.worker.%'")}
+            lease_row = conn.execute("SELECT value FROM app_state WHERE key='background_lease'").fetchone()
+        try:
+            worker_running = bool(lease_row and float(lease_row[0].split('|',1)[1]) > time.time() and
+                                  time.time() - datetime.fromisoformat(worker['last_run']).timestamp() < 120)
+        except (KeyError, ValueError, IndexError):
+            worker_running = False
         flash = None
         if result == "saved": flash = {"kind": "success", "message": "Telegram notification settings saved."}
         if result == "test-ok": flash = {"kind": "success", "message": "Telegram connection verified and test message sent."}
         if result == "test-failed": flash = {"kind": "error", "message": "Telegram connection test failed. Check the status below and container logs."}
         return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, upcoming=upcoming,
                     configured=bool(cfg.telegram_bot_token and cfg.telegram_chat_ids), token_configured=bool(cfg.telegram_bot_token), chat_count=len(cfg.telegram_chat_ids),
-                    worker_enabled=cfg.start_background_jobs, webhook_enabled=bool(cfg.telegram_webhook_secret), connection=connection, flash=flash)
+                    worker_enabled=cfg.start_background_jobs, worker_running=worker_running, worker=worker,
+                    webhook_enabled=bool(cfg.telegram_webhook_secret), connection=connection, flash=flash)
 
     @app.post("/telegram/settings")
     async def telegram_settings(request: Request):
         form = await protected_form(request)
-        tracker.save_telegram_preferences({
-            "fee_lead_enabled": form.get("fee_lead_enabled") == "on",
-            "fee_lead_days": form.getlist("fee_lead_days"),
-            "waiver_enabled": form.get("waiver_enabled") == "on",
-            "waiver_repeat_days": form.get("waiver_repeat_days"),
-            "points_enabled": form.get("points_enabled") == "on",
-            "points_stale_days": form.get("points_stale_days"),
-        })
+        try:
+            tracker.save_telegram_preferences({
+                "fee_lead_enabled": form.get("fee_lead_enabled") == "on",
+                "fee_lead_days": form.getlist("fee_lead_days"),
+                "waiver_enabled": form.get("waiver_enabled") == "on",
+                "waiver_repeat_days": form.get("waiver_repeat_days"),
+                "points_enabled": form.get("points_enabled") == "on",
+                "points_stale_days": form.get("points_stale_days"),
+            })
+        except ValueError as exc:
+            response = telegram_dashboard(request)
+            # Reuse the normal dashboard with an inline actionable error.
+            response.context['flash'] = {"kind": "error", "message": str(exc)}
+            response = templates.TemplateResponse(request=request, name='telegram.html', context=response.context, status_code=422)
+            return response
         return RedirectResponse("/telegram?result=saved", 303)
 
     @app.post("/telegram/test")
     async def telegram_test(request: Request):
         await protected_form(request)
         if not cfg.telegram_bot_token or not cfg.telegram_chat_ids:
-            raise HTTPException(409, "Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first")
+            response = telegram_dashboard(request, result='test-failed')
+            response.status_code = 409
+            return response
         client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
         stamp = datetime.now(cfg.timezone).isoformat(timespec="seconds")
         try:
@@ -368,7 +434,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             result = "test-ok"
         except Exception as exc:
             values = {"telegram.connection.status": "error", "telegram.connection.checked_at": stamp,
-                      "telegram.connection.error": f"{type(exc).__name__}: connection check failed"}
+                      "telegram.connection.error": safe_delivery_error(exc)}
             result = "test-failed"
         with db.connect() as conn:
             for key, value in values.items():
@@ -379,9 +445,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def telegram_webhook(request: Request):
         if not cfg.telegram_bot_token or not cfg.telegram_webhook_secret: raise HTTPException(404)
         if not hmac.compare_digest(request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""),cfg.telegram_webhook_secret): raise HTTPException(403)
-        update = await request.json()
+        try:
+            update = await request.json()
+        except ValueError:
+            raise HTTPException(400, "Invalid Telegram update") from None
         client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
-        try: BotHandler(tracker,client).handle(update)
+        try: await _run_blocking(BotHandler(tracker,client).handle, update)
         except PermissionError: raise HTTPException(403)
         return {"ok": True}
 
@@ -389,33 +458,79 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 async def background_loop(cfg: Settings, tracker: Tracker) -> None:
-    """Single-process polling and reminders; deployment must run one app worker."""
-    if not cfg.telegram_bot_token or not cfg.telegram_chat_ids: return
-    with BackgroundLease(tracker.db) as lease:
-        if lease is None: return
-        client=TelegramClient(cfg.telegram_bot_token,cfg.telegram_chat_ids); handler=BotHandler(tracker,client)
-        while lease.held:
-            try:
-                def read_offset() -> int:
-                    with tracker.db.connect() as conn:
-                        row=conn.execute("SELECT value FROM app_state WHERE key='telegram_offset'").fetchone()
-                        return int(row[0]) if row else 0
+    """Lease-backed delivery independent of inbound polling or webhook health."""
+    if not cfg.telegram_bot_token or not cfg.telegram_chat_ids:
+        logger.warning("Scheduled Telegram delivery needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
+        return
+    client = TelegramClient(cfg.telegram_bot_token, cfg.telegram_chat_ids)
+    handler = BotHandler(tracker, client)
+    while True:
+        with BackgroundLease(tracker.db) as lease:
+            if lease is None:
+                await asyncio.sleep(5)
+                continue
+            while lease.held:
+                await background_iteration(cfg, tracker, client, handler, lease)
+                await asyncio.sleep(1 if not cfg.telegram_webhook_secret else 30)
 
-                offset = await _run_blocking(read_offset)
-                updates = await _run_blocking(client.get_updates, offset)
 
-                def process_batch() -> None:
-                    next_offset = offset
-                    for update in updates:
-                        try: handler.handle(update)
-                        except PermissionError: pass
-                        next_offset=max(next_offset,int(update.get("update_id",0))+1)
-                        with tracker.db.connect() as conn: conn.execute("INSERT INTO app_state(key,value) VALUES('telegram_offset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(next_offset),))
-                    today=datetime.now(cfg.timezone).date(); tracker.schedule_reminders(today)
-                    tracker.deliver_due(today,lambda text:[client.send(chat,text) for chat in cfg.telegram_chat_ids])
+async def background_iteration(cfg, tracker, client, handler, lease):
+    def status(**values):
+        with tracker.db.connect() as conn:
+            for key, value in values.items():
+                conn.execute("INSERT INTO app_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (f'telegram.worker.{key}', str(value)))
 
-                await _run_blocking(process_batch)
-            except Exception: await asyncio.sleep(5)
+    def deliver():
+        if not lease.held:
+            return
+        today = datetime.now(cfg.timezone).date()
+        tracker.schedule_reminders(today)
+        def send_reminder(reminder_id, text):
+            if not lease.held:
+                raise RuntimeError('Worker lease was lost')
+            client.send_reminder(tracker.db, reminder_id, text)
+        tracker.deliver_due(today, lambda text: None, send_reminder=send_reminder)
+        status(last_run=datetime.now(cfg.timezone).isoformat(timespec='seconds'), error='')
+        if cfg.telegram_webhook_secret:
+            status(poll_error='')
+
+    try:
+        await _run_blocking(deliver)
+    except Exception as exc:
+        await _run_blocking(lambda: status(error=safe_delivery_error(exc)))
+        logger.error("Telegram scheduler failed (%s)", type(exc).__name__)
+    if cfg.telegram_webhook_secret or not lease.held:
+        return
+    try:
+        def read_offset():
+            with tracker.db.connect() as conn:
+                row = conn.execute("SELECT value FROM app_state WHERE key='telegram_offset'").fetchone()
+                return int(row[0]) if row else 0
+        offset = await _run_blocking(read_offset)
+        updates = await _run_blocking(client.get_updates, offset)
+
+        def process_batch():
+            next_offset = offset
+            for update in updates:
+                update_id = update.get('update_id')
+                if not isinstance(update_id, int) or isinstance(update_id, bool):
+                    continue
+                try:
+                    handler.handle(update)
+                except PermissionError:
+                    pass
+                except ValueError:
+                    # Bad commands must not poison every later update.
+                    logger.warning("Telegram command validation failed")
+                next_offset = max(next_offset, update_id + 1)
+                with tracker.db.connect() as conn:
+                    conn.execute("INSERT INTO app_state(key,value) VALUES('telegram_offset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(next_offset),))
+            status(poll_error='')
+        await _run_blocking(process_batch)
+    except Exception as exc:
+        await _run_blocking(lambda: status(poll_error=safe_delivery_error(exc)))
+        logger.warning("Telegram polling failed (%s)", type(exc).__name__)
+        await asyncio.sleep(5)
 
 
 async def _run_blocking(function, *args):

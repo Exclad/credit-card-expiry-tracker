@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-timezone="{{ settings.timezone }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,7 +13,7 @@
     <header class="topbar">
       <a class="brand" href="/" aria-label="Card Ledger home">
         <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-        <span class="brand-copy"><strong>Card Ledger</strong><small>quiet control for your wallet</small></span>
+        <span class="brand-copy"><strong>Card Ledger</strong><small>Quiet control for your wallet</small></span>
       </a>
       <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="primary-nav">
         <span></span><span></span><span></span><b class="sr-only" data-nav-label>Open navigation</b>
@@ -38,7 +38,7 @@
 
     <main class="main-container">
       {% if flash|default('') %}
-        <div class="flash flash-{{ flash.kind|default('success') }}" role="status">
+        <div class="flash flash-{{ flash.kind|default('success') }}" role="{{ 'alert' if flash.kind|default('success') == 'error' else 'status' }}">
           <span class="flash-icon" aria-hidden="true">{% if flash.kind|default('success') == 'error' %}!{% else %}✓{% endif %}</span>
           <span>{{ flash.message|default(flash) }}</span>
           <button type="button" class="icon-button" data-dismiss aria-label="Dismiss message">×</button>
@@ -50,7 +50,7 @@
     <footer class="site-footer">
       <span>Card Ledger</span>
       <span class="footer-dot">·</span>
-      <span>Private by default</span>
+      <span>Your personal ledger</span>
       <span class="footer-spacer"></span>
       <span>{{ settings.currency|default('SGD') }} · {{ settings.timezone|default('Asia/Singapore') }}</span>
     </footer>

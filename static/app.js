@@ -84,7 +84,7 @@
   if (last4Input && previewLast4) last4Input.addEventListener('input', () => { previewLast4.textContent = last4Input.value ? `•••• ${last4Input.value}` : '•••• ••••'; });
 
   document.querySelectorAll('[data-account-select]').forEach((link) => {
-    link.addEventListener('click', () => {
+    link.addEventListener('click', (event) => {
       const input = document.querySelector('input[name="account_name"]');
       const balance = document.querySelector('input[name="balance"]');
       if (input) input.value = link.dataset.accountSelect || '';
@@ -100,13 +100,35 @@
     const value = time.getAttribute('datetime');
     const parsed = value ? new Date(value) : null;
     if (!parsed || Number.isNaN(parsed.getTime())) return;
-    const parts = new Intl.DateTimeFormat('en-SG', { day: '2-digit', month: 'short', year: 'numeric' }).formatToParts(parsed);
+    const parts = new Intl.DateTimeFormat('en-SG', { day: '2-digit', month: 'short', year: 'numeric', timeZone: root.dataset.timezone || 'Asia/Singapore' }).formatToParts(parsed);
     const day = parts.find((part) => part.type === 'day')?.value || '';
     const monthValue = parts.find((part) => part.type === 'month')?.value || '';
     const month = /^(?:Sep|Sept)$/.test(monthValue) ? 'Sept' : monthValue;
     const year = parts.find((part) => part.type === 'year')?.value || '';
     time.textContent = `${day} ${month} ${year}`;
-    time.title = parsed.toISOString();
+    time.title = new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeStyle: 'short', timeZone: root.dataset.timezone || 'Asia/Singapore' }).format(parsed);
+  });
+
+  document.querySelectorAll('form[method="post"]').forEach((form) => {
+    form.addEventListener('submit', (event) => {
+      if (form.dataset.submitting) { event.preventDefault(); return; }
+      form.dataset.submitting = 'true';
+      form.setAttribute('aria-busy', 'true');
+      requestAnimationFrame(() => form.querySelectorAll('button[type="submit"]').forEach((button) => {
+        button.disabled = true;
+        button.dataset.originalText = button.textContent;
+        if (button === event.submitter) button.textContent = form.action.endsWith('/telegram/test') ? 'Sending…' : 'Saving…';
+      }));
+    });
+  });
+  window.addEventListener('pageshow', () => {
+    document.querySelectorAll('form[data-submitting]').forEach((form) => {
+      delete form.dataset.submitting;
+      form.removeAttribute('aria-busy');
+      form.querySelectorAll('button[data-original-text]').forEach((button) => {
+        button.disabled = false; button.textContent = button.dataset.originalText; delete button.dataset.originalText;
+      });
+    });
   });
 
   const feePanel = document.querySelector('.fee-panel');

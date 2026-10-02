@@ -123,7 +123,7 @@ def test_shared_js_guards_september_and_points_focus(tmp_path):
 
 def test_dashboard_points_latest_check_formats_timestamp():
     dashboard = (Path(__file__).parents[1] / "templates" / "dashboard.html").read_text(encoding="utf-8")
-    assert "map(attribute='recorded_at')|select|list|last|default('Not yet')|date_display" in dashboard
+    assert "map(attribute='recorded_at')|select|list|sort|last|default('Not yet')|date_display" in dashboard
 
 
 def test_cancelled_cards_do_not_schedule_or_deliver_reminders(tracker, db):
