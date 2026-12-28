@@ -145,3 +145,19 @@ def test_fee_free_cards_do_not_show_up_as_missing_dates_or_open_fees(tmp_path):
         response = client.get('/')
         assert response.context['open_fee_count']==0
         assert [row['id'] for row in response.context['missing_fee_dates']]==[paid]
+
+
+def test_fee_calendar_reconciles_active_cards_and_undated_costs(tmp_path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        tracker = app.state.tracker
+        assert client.get('/').context['peak']['cents'] == 0
+        for name, fee, anchor in [('A', '100', '2024-02-29'), ('B', '90.55', '2024-02-10'),
+                                  ('C', '170', '2024-04-01'), ('D', '50', ''), ('E', '0', '')]:
+            tracker.save_card(dict(bank='Test', name=name, annual_fee=fee, fee_anchor_date=anchor))
+        context = client.get('/').context
+        assert context['peak']['name'] == 'Feb'
+        assert context['peak']['cents'] == 19055
+        assert len(context['peak']['cards']) == 2
+        assert context['unplaced'] == 5000
+        assert sum(m['cents'] for m in context['months']) + context['unplaced'] == context['annual_fee_total'] == 41055

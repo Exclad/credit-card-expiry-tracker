@@ -37,4 +37,8 @@ Editing an exact fee date retires untouched cycles while preserving recorded eve
 4. Confirm relevant exact fee dates or recorded points balances. Verify queue entries and their due dates; refresh after about 30 seconds.
 5. Check delivery/retry status and server logs. Restart and verify successful reminders are not resent.
 
-On 2 Oct 2026, the existing NAS application accepted a genuine generic connection test (`test-ok`). Credentials and chat IDs were not read or changed. The old deployment reported its worker enabled but zero scheduled reminders. The fixed worker is covered by automated tests for polling failure, webhook mode, lease takeover, lifespan startup/shutdown/restart, recipient retry, rate limiting, stale-state suppression, and timezone boundaries. Scheduled delivery in the NAS deployment still requires redeploying this source; live container logs/deployment access were not available.
+## Reading a quiet queue
+
+The overview and Telegram screen share a read-only preview of eligible reminders already created by the scheduler. Their message bodies use the delivery formatter. Paused accounts, disabled lead times, replaced balances and resolved items are excluded. Snoozed thresholds that coincide collapse to the latest one. Recent reminders list up to eight successful scheduled sends using current account and card names. Connection tests are separate.
+
+A due balance check can remain on the dashboard after its reminder was sent. Record another balance to start the next interval. Restoring an earlier interval reactivates a skipped, unsent prompt for the same due date while retaining recipient progress. A successful connection test confirms API acceptance only. Check the chat and device notification settings separately.

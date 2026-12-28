@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#091321" data-theme-color>
+  <meta name="theme-color" content="#101113" data-theme-color>
   <script>try { document.documentElement.dataset.theme = localStorage.getItem('card-ledger-theme') || 'dark'; } catch (_) {}</script>
   <title>{% block title %}Ledger{% endblock %} · Card Ledger</title>
   <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
@@ -12,28 +12,29 @@
   <div class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="Card Ledger home">
-        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
-        <span class="brand-copy"><strong>Card Ledger</strong><small>Quiet control for your wallet</small></span>
+        <svg width="38" height="38" viewBox="0 0 40 40" fill="none" stroke="#e6c78e" stroke-width="1.6" aria-hidden="true">
+          <rect x="3" y="9" width="29" height="20" rx="4" transform="rotate(-17 17 19)"/>
+          <rect x="8" y="13" width="29" height="20" rx="4" fill="#101113"/>
+          <path d="M8 19h29M13 27h8"/>
+        </svg>
+        <span class="wordmark">Card Ledger</span>
       </a>
       <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="primary-nav">
         <span></span><span></span><span></span><b class="sr-only" data-nav-label>Open navigation</b>
       </button>
       <nav class="primary-nav" id="primary-nav" aria-label="Primary navigation">
-        <a href="/" class="{% if active_page|default('') == 'overview' %}is-active{% endif %}"{% if active_page|default('') == 'overview' %} aria-current="page"{% endif %}><span class="nav-icon">⌂</span>Overview</a>
-        <a href="/cards" class="{% if active_page|default('') == 'cards' %}is-active{% endif %}"{% if active_page|default('') == 'cards' %} aria-current="page"{% endif %}><span class="nav-icon">▣</span>My cards</a>
-        <a href="/points" class="{% if active_page|default('') == 'points' %}is-active{% endif %}"{% if active_page|default('') == 'points' %} aria-current="page"{% endif %}><span class="nav-icon">↗</span>Points</a>
-        <a href="/telegram" class="{% if active_page|default('') == 'telegram' %}is-active{% endif %}"{% if active_page|default('') == 'telegram' %} aria-current="page"{% endif %}><span class="nav-icon">✦</span>Telegram</a>
-        <a href="/export/cards.csv" class="{% if active_page|default('') == 'export' %}is-active{% endif %}"{% if active_page|default('') == 'export' %} aria-current="page"{% endif %}><span class="nav-icon">↓</span>Export</a>
+        <a href="/" class="{% if active_page|default('') == 'overview' %}is-active{% endif %}"{% if active_page|default('') == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+        <a href="/cards" class="{% if active_page|default('') == 'cards' %}is-active{% endif %}"{% if active_page|default('') == 'cards' %} aria-current="page"{% endif %}>My cards</a>
+        <a href="/fees" {% if active_page|default('') == 'fees' %}class="is-active" aria-current="page"{% endif %}>Fees</a>
+        <a href="/points" class="{% if active_page|default('') == 'points' %}is-active{% endif %}"{% if active_page|default('') == 'points' %} aria-current="page"{% endif %}>Points</a>
+        <a href="/telegram" class="{% if active_page|default('') == 'telegram' %}is-active{% endif %}"{% if active_page|default('') == 'telegram' %} aria-current="page"{% endif %}>Telegram</a>
+        <a href="/export/cards.csv" class="{% if active_page|default('') == 'export' %}is-active{% endif %}"{% if active_page|default('') == 'export' %} aria-current="page"{% endif %}>Export</a>
       </nav>
       <button class="theme-toggle" type="button" role="switch" data-theme-toggle aria-checked="true" aria-label="Switch to light theme">
-        <span class="theme-toggle-icon" data-theme-icon aria-hidden="true">☾</span>
+        <svg class="ui-icon moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 15a9 9 0 0 1-11-11A9 9 0 1 0 20 15Z"/></svg><svg class="ui-icon sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
         <span data-theme-label>Dark theme</span>
         <span class="theme-toggle-track" aria-hidden="true"><span></span></span>
       </button>
-      <div class="topbar-meta">
-        <span class="sync-dot" aria-hidden="true"></span>
-        <span>Local ledger</span>
-      </div>
     </header>
 
     <main class="main-container">

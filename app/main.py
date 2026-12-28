@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import csv
 import hashlib
 import io
@@ -211,7 +212,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         actions.sort(key=lambda item: (item['action_on'], item['id']))
         rewards = points_context()
         if view == "cards": return page(request,"cards.html",active_page="cards",cards=cards,total_cards=total_cards,archived_count=archived_count,tags=tags,selected_tag=tag,query=q or "",archived_view=False)
+        report = tracker.fee_outcomes(today.year)
+        # Nominal annual fees count each active card once, even with old open cycles.
+        months = [dict(name=name, cents=0, cards=[]) for name in calendar.month_abbr[1:]]
+        for card in total_cards:
+            if card['fee_anchor_date'] and card['annual_fee_cents']:
+                month = months[date.fromisoformat(card['fee_anchor_date']).month - 1]
+                month['cards'].append(card)
+                month['cents'] += card['annual_fee_cents']
+        peak = max(months, key=lambda month: month['cents'])
+
+        queue = tracker.notification_queue(rewards['preferences'])
         return page(request, "dashboard.html", active_page="overview", cards=total_cards, upcoming=actions[:8],
+                    months=months, peak=peak, unplaced=sum(c['annual_fee_cents'] for c in missing_fee_dates),
+                    fee_totals=report['totals'], next_alert=queue[0] if queue else None,
+                    estimates={r['status'] for r in report['outcomes'] if r['amount_estimated']},
                     open_fee_count=len(actions), due_fee_count=sum(item['days_until'] <= 0 for item in actions),
                     annual_fee_total=sum(card['annual_fee_cents'] for card in total_cards), missing_fee_dates=missing_fee_dates,
                     points_accounts=rewards['accounts'], latest_entry=rewards['latest_entry'], preferences=rewards['preferences'],
@@ -432,7 +447,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             year = local_today().year; error = 'Choose a year from 1 to 9999'
         # Include current cycles even if this is the first page visited after startup.
         for card in tracker.list_cards(): tracker.ensure_fee_cycle(card['id'],local_today())
-        response = page(request,'fee_outcomes.html',active_page='overview',year=year,**tracker.fee_outcomes(year),
+        response = page(request,'fee_outcomes.html',active_page='fees',year=year,**tracker.fee_outcomes(year),
                         flash={'kind':'error','message':error} if error else None)
         if error: response.status_code = 422
         return response
@@ -504,21 +519,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/telegram", response_class=HTMLResponse)
     def telegram_dashboard(request: Request, result: str | None = None):
         preferences = tracker.telegram_preferences()
+        upcoming = tracker.notification_queue(preferences)
         with db.connect() as conn:
-            summary = conn.execute("""SELECT
-              sum(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) sent_count,
-              sum(CASE WHEN sent_at IS NULL AND skipped_at IS NULL THEN 1 ELSE 0 END) pending_count,
-              sum(CASE WHEN sent_at IS NULL AND skipped_at IS NULL AND last_error IS NOT NULL THEN 1 ELSE 0 END) failed_count,
-              sum(CASE WHEN skipped_at IS NOT NULL THEN 1 ELSE 0 END) skipped_count,
-              max(sent_at) last_sent_at FROM reminders""").fetchone()
-            upcoming = conn.execute("""SELECT r.kind,r.due_on,r.attempts,r.last_error,r.next_attempt_at,
-              CASE WHEN r.entity_type='fee_cycle' THEN c.bank || ' ' || c.name ELSE a.name END entity_name
-              FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
-              LEFT JOIN cards c ON c.id=f.card_id LEFT JOIN reward_expiries x ON r.entity_type='reward_expiry' AND x.id=CAST(r.entity_id AS INTEGER)
-              LEFT JOIN points_accounts a ON (r.entity_type='points_account' AND a.id=CAST(r.entity_id AS INTEGER)) OR (r.entity_type='reward_expiry' AND a.id=x.account_id)
-              WHERE r.sent_at IS NULL AND r.skipped_at IS NULL AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL)
-              AND (a.id IS NULL OR (a.archived_on IS NULL AND a.reminders_enabled=1)) AND (x.id IS NULL OR x.resolution IS NULL)
-              ORDER BY r.due_on,r.id LIMIT 8""").fetchall()
+            summary = dict(conn.execute("""SELECT count(sent_at) sent_count, count(skipped_at) skipped_count,
+                max(sent_at) last_sent_at FROM reminders""").fetchone())
+            summary.update(pending_count=len(upcoming), failed_count=sum(bool(r['last_error']) for r in upcoming))
+            recent = conn.execute("""SELECT r.kind,r.sent_at,
+                CASE WHEN r.entity_type='fee_cycle' THEN c.bank || ' ' || c.name ELSE a.name END entity_name
+                FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
+                LEFT JOIN cards c ON c.id=f.card_id LEFT JOIN reward_expiries x ON r.entity_type='reward_expiry' AND x.id=CAST(r.entity_id AS INTEGER)
+                LEFT JOIN points_accounts a ON a.id=CASE WHEN r.entity_type='points_account' THEN CAST(r.entity_id AS INTEGER) ELSE x.account_id END
+                WHERE r.sent_at IS NOT NULL ORDER BY r.sent_at DESC,r.id DESC LIMIT 8""").fetchall()
             connection = {row["key"]: row["value"] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.connection.%'")}
             worker = {row['key'].removeprefix('telegram.worker.'): row['value'] for row in conn.execute("SELECT key,value FROM app_state WHERE key LIKE 'telegram.worker.%'")}
             lease_row = conn.execute("SELECT value FROM app_state WHERE key='background_lease'").fetchone()
@@ -531,7 +542,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if result == "saved": flash = {"kind": "success", "message": "Telegram notification settings saved."}
         if result == "test-ok": flash = {"kind": "success", "message": "Telegram connection verified and test message sent."}
         if result == "test-failed": flash = {"kind": "error", "message": "Telegram connection test failed. Check the status below and container logs."}
-        return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, upcoming=upcoming,
+        return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, upcoming=upcoming, recent=recent,
                     configured=bool(cfg.telegram_bot_token and cfg.telegram_chat_ids), token_configured=bool(cfg.telegram_bot_token), chat_count=len(cfg.telegram_chat_ids),
                     worker_enabled=cfg.start_background_jobs, worker_running=worker_running, worker=worker,
                     webhook_enabled=bool(cfg.telegram_webhook_secret), connection=connection, flash=flash)

@@ -2,7 +2,6 @@
   const root = document.documentElement;
   const themeToggle = document.querySelector('[data-theme-toggle]');
   const themeLabel = themeToggle?.querySelector('[data-theme-label]');
-  const themeIcon = themeToggle?.querySelector('[data-theme-icon]');
   const themeColor = document.querySelector('[data-theme-color]');
   const setTheme = (theme, persist = true) => {
     const isDark = theme !== 'light';
@@ -13,14 +12,44 @@
       themeToggle.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
     }
     if (themeLabel) themeLabel.textContent = isDark ? 'Dark theme' : 'Light theme';
-    if (themeIcon) themeIcon.textContent = isDark ? '☾' : '☼';
-    if (themeColor) themeColor.content = isDark ? '#091321' : '#f7f8f5';
+    if (themeColor) themeColor.content = isDark ? '#101113' : '#f7f7f5';
     if (persist) {
       try { localStorage.setItem('card-ledger-theme', isDark ? 'dark' : 'light'); } catch (_) {}
     }
   };
   setTheme(root.dataset.theme || 'dark', false);
   themeToggle?.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'));
+
+  const wallet = document.querySelector('#wallet-list');
+  if (wallet) {
+    const controls = document.querySelector('.wallet-controls');
+    const [previous, next] = controls.querySelectorAll('button');
+    const indexLabel = document.querySelector('.wallet-index');
+    const sync = () => {
+      const index = Math.round(wallet.scrollLeft / wallet.clientWidth);
+      controls.hidden = wallet.children.length < 2;
+      previous.disabled = index === 0;
+      next.disabled = index >= wallet.children.length - 1;
+      const label = controls.hidden ? '' : (index + 1) + ' / ' + wallet.children.length;
+      if (indexLabel.textContent !== label) indexLabel.textContent = label;
+    };
+    [previous, next].forEach((button, index) => {
+      button.addEventListener('click', () => {
+        wallet.scrollBy({ left: wallet.clientWidth * (index ? 1 : -1) });
+      });
+    });
+    wallet.addEventListener('scroll', sync, { passive: true });
+    new ResizeObserver(sync).observe(wallet);
+    sync();
+  }
+
+  const months = document.querySelectorAll('.bars button:not(:disabled)');
+  months.forEach(button => button.addEventListener('click', () => {
+    months.forEach(month => {
+      month.setAttribute('aria-pressed', String(button === month));
+      document.getElementById(month.getAttribute('aria-controls')).hidden = month !== button;
+    });
+  }));
 
   const navToggle = document.querySelector('[data-nav-toggle]');
   const nav = document.querySelector('#primary-nav');

@@ -228,3 +228,63 @@ def test_old_schema_migrates_dedupe_and_skipped_counts(tmp_path):
     with db.connect() as conn:
         row=conn.execute('SELECT sent_at,skipped_at,dedupe_key FROM reminders').fetchone()
         assert row[0] is None and row[1] and row[2]=='old'
+
+
+def test_restoring_balance_interval_revives_only_unsent_prompt(tracker):
+    now = datetime.now(tracker.timezone)
+    tracker.record_points('Pool', 10, 'web', recorded_at=now - timedelta(days=40))
+    tracker.schedule_reminders(now.date())
+    tracker.save_telegram_preferences({'points_enabled': True, 'points_stale_days': 60})
+    sent = []
+    assert tracker.deliver_due(now.date(), sent.append) == 0
+    tracker.save_telegram_preferences({'points_enabled': True, 'points_stale_days': 31})
+    tracker.schedule_reminders(now.date())
+    assert tracker.deliver_due(now.date(), sent.append) == 1
+    tracker.schedule_reminders(now.date())
+    assert tracker.deliver_due(now.date(), sent.append) == 0
+
+
+def test_queue_matches_enabled_delivery_and_shows_history(tmp_path):
+    app = create_app(settings(tmp_path, start_background_jobs=False))
+    with TestClient(app) as client:
+        tracker = app.state.tracker
+        today, card = due_card(tracker)
+        tracker.schedule_reminders(today)
+        tracker.save_telegram_preferences({'fee_lead_enabled': True, 'fee_lead_days': [7]})
+        page = client.get('/telegram')
+        assert page.context['summary']['pending_count'] == 1
+        preview = page.context['upcoming'][0]['message']
+        assert client.get('/').context['next_alert']['message'] == preview
+        sent = []
+        assert tracker.deliver_due(today, sent.append) == 1
+        assert sent == [preview]
+        page = client.get('/telegram')
+        assert page.context['summary']['pending_count'] == 0
+        assert page.context['recent'][0]['entity_name'] == 'Test Due'
+
+
+def test_quiet_period_after_points_prompts_until_next_fee(tracker):
+    tracker.save_telegram_preferences({'fee_lead_enabled': True, 'fee_lead_days': [7],
+                                       'points_enabled': True, 'points_stale_days': 31})
+    for day in (2, 19):
+        tracker.record_points(f'Pool {day}', 100, 'web', recorded_at=datetime(2026, 10, day, tzinfo=tracker.timezone))
+    tracker.save_card({'bank': 'Bank', 'name': 'Travel', 'annual_fee': '100', 'fee_anchor_date': '2027-04-30'})
+    tracker.save_card({'bank': 'Bank', 'name': 'Approximate', 'annual_fee': '100', 'fee_month': '1'})
+    sent = []
+    for day, count in [(date(2026, 11, 2), 1), (date(2026, 11, 19), 1), (date(2026, 12, 28), 0),
+                       (date(2027, 4, 22), 0), (date(2027, 4, 23), 1), (date(2027, 4, 24), 0)]:
+        tracker.schedule_reminders(day)
+        assert tracker.deliver_due(day, sent.append) == count
+    assert 'Travel' in sent[-1]
+
+
+def test_queue_collapses_missed_leads_and_hides_resolved_cycles(tracker):
+    today, card = due_card(tracker)
+    tracker.schedule_reminders(today)
+    prefs = tracker.telegram_preferences()
+    assert [r['due_on'] for r in tracker.notification_queue(prefs)] == [today.isoformat()]
+    cycle = tracker.get_card(card)['cycles'][0]
+    tracker.snooze_fee(cycle['id'], today + timedelta(days=2))
+    assert [r['scheduled_on'] for r in tracker.notification_queue(prefs)] == [(today + timedelta(days=2)).isoformat()]
+    tracker.transition_fee(cycle['id'], 'waived', today)
+    assert tracker.notification_queue(prefs) == []

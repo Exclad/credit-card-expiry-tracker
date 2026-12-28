@@ -2,7 +2,7 @@
 {% block title %}Telegram{% endblock %}
 {% block content %}
 <section class="page-hero compact-hero telegram-hero">
-  <div><p class="eyebrow">Notification control centre</p><h1>Telegram</h1><p class="hero-copy">See what the bot sends, verify the connection, and choose when Card Ledger should get your attention.</p></div>
+  <div><h1>Telegram</h1><p class="hero-copy">Review scheduled messages and adjust your reminders.</p></div>
   <div class="connection-badge {% if configured and worker_running and not worker.get("error") %}is-ready{% else %}is-warning{% endif %}"><span></span>{% if configured and worker_running and not worker.get("error") %}Worker active{% elif configured %}Configured · {{ 'Worker waiting' if worker_enabled else 'Worker off' }}{% else %}Setup required{% endif %}</div>
 </section>
 
@@ -15,10 +15,30 @@
 
 {% if worker.get('error') or worker.get('poll_error') %}<div class="flash flash-error" role="alert"><span class="flash-icon">!</span><span>{{ worker.get('error') or worker.get('poll_error') }}{% if worker.get('poll_error') and not worker.get('error') %} Scheduled reminders continue independently.{% endif %}</span></div>{% endif %}
 <div class="telegram-layout">
+  {% set labels = {'fee_lead':'Annual fee reminder', 'waiver_followup':'Waiver follow-up', 'reward_expiry':'Reward expiry', 'points_stale':'Points balance check'} %}
   <section class="telegram-main">
+    <section class="detail-panel telegram-queue">
+      <div class="panel-heading"><div><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
+      <div class="event-list" tabindex="0" role="region" aria-label="Scheduled messages">
+        {% for reminder in upcoming %}
+        <div class="event-row">
+          <span class="event-marker {{ 'event-paid' if reminder.last_error else '' }}"></span>
+          <div class="event-copy">
+            <strong>{{ reminder.scheduled_on|date_display }} · {{ labels[reminder.kind] }}</strong>
+            <p>{{ reminder.message }}</p>
+            {% if reminder.last_error %}<small>Attempt {{ reminder.attempts }} · {{ reminder.last_error }}
+            {% if reminder.next_attempt_at %} · Next retry <time class="js-local-datetime" datetime="{{ reminder.next_attempt_at }}">{{ reminder.next_attempt_at|date_display }}</time>{% endif %}</small>{% endif %}
+          </div>
+          <span class="event-amount">{{ 'Retry pending' if reminder.last_error else ('Scheduled' if worker_running else 'Queued') }}</span>
+        </div>
+        {% else %}
+        <p class="muted">No notifications queued. Check the worker, exact fee dates, recorded balances and confirmed expiries.</p>
+        {% endfor %}
+      </div>
+    </section>
     <form action="/telegram/settings" method="post" class="form-panel telegram-settings">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="form-panel-heading"><div><p class="eyebrow">Delivery preferences</p><h2>What should reach Telegram?</h2></div><span class="panel-number">01</span></div>
+      <div class="form-panel-heading"><div><h2>What should reach Telegram?</h2></div></div>
 
       <fieldset class="notification-setting">
         <legend><label class="toggle-row"><input type="checkbox" name="fee_lead_enabled" {% if preferences.fee_lead_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Annual fee reminders</strong><small>Get advance notice before an upcoming annual fee date.</small></span></label></legend>
@@ -31,7 +51,7 @@
       </fieldset>
 
       <fieldset class="notification-setting">
-        <legend><label class="toggle-row"><input type="checkbox" name="points_enabled" {% if preferences.points_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Points balance checks</strong><small>Prompt for a fresh balance after an account has not been updated.</small></span></label></legend>
+        <legend><label class="toggle-row"><input type="checkbox" name="points_enabled" {% if preferences.points_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Points balance checks</strong><small>One alert per recorded balance. Record a new balance to start the next interval.</small></span></label></legend>
         <label class="field compact-field"><span>Consider a balance stale after</span><select name="points_stale_days">{% for day in [14,31,60,90] %}<option value="{{ day }}" {% if day == preferences.points_stale_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
       </fieldset>
 
@@ -39,27 +59,26 @@
       <div class="settings-submit"><button class="button button-primary" type="submit">Save notification settings</button><span>Changes apply to the next scheduling pass.</span></div>
     </form>
 
-    <section class="detail-panel telegram-queue">
-      <div class="panel-heading"><div><p class="eyebrow">Delivery queue</p><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
-      <div class="event-list">{% for reminder in upcoming %}<div class="event-row"><span class="event-marker {% if reminder.last_error %}event-paid{% endif %}"></span><div class="event-copy"><strong>{% if reminder.kind == 'fee_lead' %}Annual fee reminder{% elif reminder.kind == 'waiver_followup' %}Waiver follow-up{% elif reminder.kind == 'reward_expiry' %}Reward expiry{% else %}Points balance check{% endif %}</strong><p>{{ reminder.entity_name or 'Account unavailable' }}</p><small>Due {{ reminder.due_on|date_display }}{% if reminder.last_error %} · Attempt {{ reminder.attempts }}{% if reminder.next_attempt_at %} · Next retry <time class="js-local-datetime" datetime="{{ reminder.next_attempt_at }}">{{ reminder.next_attempt_at|date_display }}</time>{% endif %}{% endif %}</small></div><span class="event-amount">{{ 'Retry pending' if reminder.last_error else 'Scheduled' }}</span></div>{% else %}<div class="empty-state empty-state-small"><p>No notifications queued.</p><span class="muted">Annual fees need an exact anniversary date. Points checks need a recorded balance. Expiry alerts need a confirmed amount and date. The delivery worker must be active.</span></div>{% endfor %}</div>
-    </section>
+
   </section>
 
   <aside class="telegram-aside">
     <section class="detail-panel connection-panel">
-      <div class="panel-heading"><div><p class="eyebrow">Connection</p><h2>Bot health</h2></div><span class="connection-dot {% if connection.get('telegram.connection.status') == 'ok' %}is-ok{% elif connection.get('telegram.connection.status') == 'error' %}is-error{% endif %}"></span></div>
+      <div class="panel-heading"><div><h2>Bot health</h2></div><span class="connection-dot {% if connection.get('telegram.connection.status') == 'ok' %}is-ok{% elif connection.get('telegram.connection.status') == 'error' %}is-error{% endif %}"></span></div>
       <dl class="key-value-list"><div><dt>Token</dt><dd>{{ 'Configured' if token_configured else 'Missing' }}</dd></div><div><dt>Chats</dt><dd>{{ chat_count }}</dd></div><div><dt>Polling worker</dt><dd>{{ 'Webhook mode' if webhook_enabled else ('Active' if worker_running else 'Not active') }}</dd></div><div><dt>Webhook secret</dt><dd>{{ 'Configured' if webhook_enabled else 'Not set' }}</dd></div>{% if connection.get('telegram.connection.bot_name') %}<div><dt>Bot</dt><dd>@{{ connection.get('telegram.connection.bot_name') }}</dd></div>{% endif %}</dl>
       {% if connection.get('telegram.connection.error') %}<p class="connection-error">{{ connection.get('telegram.connection.error') }}</p>{% endif %}
       <form action="/telegram/test" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-secondary button-full" type="submit" {% if not configured %}disabled{% endif %}>Send test message</button></form>
       <p class="micro-note">This verifies the bot token and sends one test message to every allowlisted chat. Secrets are never displayed here.</p>
     </section>
 
-    <section class="detail-panel message-preview">
-      <p class="eyebrow">What you receive</p><h2>Plain, actionable messages</h2>
-      <div class="telegram-bubble"><strong>Annual fee</strong><p>UOB One: review the annual fee by 01 Oct 2026 (fee date 31 Oct 2026, status upcoming)</p></div>
-      <div class="telegram-bubble"><strong>Waiver follow-up</strong><p>DBS Altitude: follow up on the waiver by 08 Oct 2026 (fee date 01 Oct 2026, status waiver requested)</p></div>
-      <div class="telegram-bubble"><strong>Points check</strong><p>UOB UNI$: balance check due 20 Oct 2026</p></div>
-      <div class="telegram-bubble"><strong>Reward expiry</strong><p>Citi Rewards Points: 12,000 rewards expire on 31 Oct 2026. Confirm the outcome and record your current balance separately.</p></div>
+    <section class="detail-panel">
+      <h2>Recent reminders</h2>
+      {% for row in recent %}
+        <div class="receipt"><strong>{{ row.entity_name or 'Unavailable' }}</strong>
+          <span>{{ labels[row.kind] }}</span>
+          <time class="js-local-datetime" datetime="{{ row.sent_at }}">{{ row.sent_at|date_display }}</time>
+        </div>
+      {% else %}<p class="muted">No reminders sent yet. Connection tests appear separately.</p>{% endfor %}
     </section>
 
     <section class="aside-note"><strong>Bot commands already available</strong><p><span class="mono">/fees</span> shows open fee cycles. <span class="mono">/points</span> lists reward accounts. <span class="mono">/points NAME BALANCE</span> records a new balance.</p></section>

@@ -1,0 +1,201 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-28T04:18:44.946499+00:00",
+  "title": "Design System: Card Ledger",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "paper",
+        "canonical": "#101113"
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "card",
+        "canonical": "#191a1d"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "ink",
+        "canonical": "#f6f3e9",
+        "tonalRamp": [
+          "oklch(15% 0.0048 93.0)",
+          "oklch(26% 0.0089 93.0)",
+          "oklch(38% 0.0123 93.0)",
+          "oklch(50% 0.0136 93.0)",
+          "oklch(62% 0.0136 93.0)",
+          "oklch(74% 0.0136 93.0)",
+          "oklch(86% 0.0095 93.0)",
+          "oklch(95% 0.0038 93.0)"
+        ]
+      },
+      "copper": {
+        "role": "primary",
+        "displayName": "copper",
+        "canonical": "#e8c89a"
+      },
+      "copper-dark": {
+        "role": "primary",
+        "displayName": "copper dark",
+        "canonical": "#f2d4a6"
+      },
+      "surface-strong": {
+        "role": "neutral",
+        "displayName": "surface strong",
+        "canonical": "#101113"
+      },
+      "light-paper": {
+        "role": "neutral",
+        "displayName": "light paper",
+        "canonical": "#f7f7f5"
+      },
+      "light-card": {
+        "role": "neutral",
+        "displayName": "light card",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 45.0)",
+          "oklch(26% 0.0000 45.0)",
+          "oklch(38% 0.0000 45.0)",
+          "oklch(50% 0.0000 45.0)",
+          "oklch(62% 0.0000 45.0)",
+          "oklch(74% 0.0000 45.0)",
+          "oklch(86% 0.0000 45.0)",
+          "oklch(95% 0.0000 45.0)"
+        ]
+      },
+      "light-link": {
+        "role": "neutral",
+        "displayName": "light link",
+        "canonical": "#79511d",
+        "tonalRamp": [
+          "oklch(15% 0.0299 69.7)",
+          "oklch(26% 0.0555 69.7)",
+          "oklch(38% 0.0769 69.7)",
+          "oklch(50% 0.0854 69.7)",
+          "oklch(62% 0.0854 69.7)",
+          "oklch(74% 0.0854 69.7)",
+          "oklch(86% 0.0598 69.7)",
+          "oklch(95% 0.0239 69.7)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Page titles"
+      },
+      "section": {
+        "displayName": "Section",
+        "purpose": "Section headings"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Ledger text"
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow",
+        "value": "0 20px 50px rgba(0, 0, 0, .27)",
+        "purpose": "Dark menu"
+      }
+    ],
+    "motion": [
+      {
+        "name": "button",
+        "value": "transform .16s",
+        "purpose": "Button hover"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "wallet",
+        "value": "900px"
+      },
+      {
+        "name": "navigation",
+        "value": "1020px"
+      },
+      {
+        "name": "stack",
+        "value": "760px"
+      },
+      {
+        "name": "phone",
+        "value": "540px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Create a card.",
+      "html": "<button class=\"ds-button-primary\">Add a card</button>",
+      "css": ".ds-button-primary{font:15px/1.55 \"Public Sans\",sans-serif;font-weight:600;min-height:44px;padding:0 21px;border-radius:100px;transition:transform .16s,background .16s;border:1px solid transparent;background:var(--copper,#e8c89a);color:var(--surface-strong,#101113)}.ds-button-primary:hover{transform:translateY(-1px);background:#edd3a2}.ds-button-primary:focus-visible{outline:2px solid var(--copper-dark,#f2d4a6);outline-offset:3px}.ds-button-primary:active{transform:translateY(-1px);background:#edd3a2}"
+    },
+    {
+      "name": "Quiet action",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Offer a related action.",
+      "html": "<button class=\"ds-button-quiet\">Update points</button>",
+      "css": ".ds-button-quiet{font:15px/1.55 \"Public Sans\",sans-serif;font-weight:600;min-height:44px;padding:0 21px;border-radius:100px;transition:transform .16s,background .16s;border:1px solid var(--line-strong,#505155);background:transparent;color:var(--ink-soft,#e0e7e1)}.ds-button-quiet:hover{transform:translateY(-1px);background:var(--card,#191a1d);border-color:#aebbb9}.ds-button-quiet:focus-visible{outline:2px solid var(--copper-dark,#f2d4a6);outline-offset:3px}.ds-button-quiet:active{transform:translateY(-1px);background:var(--card,#191a1d);border-color:#aebbb9}"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Edit a card name.",
+      "html": "<input class=\"ds-field\" aria-label=\"Card name\" value=\"Travel\">",
+      "css": ".ds-field{font:16px/1.55 \"Public Sans\",sans-serif;padding:11px 12px;border-radius:9px;border:1px solid var(--line-strong,#505155);background:var(--paper-deep,#1a2a27);color:var(--ink,#f6f3e9)}.ds-field:hover{border-color:var(--line-strong,#505155)}.ds-field:focus-visible{outline:2px solid var(--copper-dark,#f2d4a6);outline-offset:3px}.ds-field:active{border-color:var(--line-strong,#505155)}"
+    },
+    {
+      "name": "Current page",
+      "kind": "nav",
+      "refersTo": "navigation",
+      "description": "Identify the active page.",
+      "html": "<a class=\"ds-navigation\" href=\"#\" aria-current=\"page\">Overview</a>",
+      "css": ".ds-navigation{font:16px/1.55 \"Public Sans\",sans-serif;font-weight:500;display:inline-flex;align-items:center;height:78px;padding:0 15px;background:#101113;color:#efd29a;border-bottom:2px solid #e2c489;text-decoration:none}.ds-navigation:hover{border-color:#e2c489}.ds-navigation:focus-visible{outline:2px solid var(--copper-dark,#f2d4a6);outline-offset:3px}.ds-navigation:active{border-color:#e2c489}"
+    },
+    {
+      "name": "Fee state",
+      "kind": "chip",
+      "refersTo": "status",
+      "description": "Show the fee outcome.",
+      "html": "<span class=\"ds-status\">Waived</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;min-height:24px;padding:0 9px;border-radius:99px;font:500 12px/1.3 \"Public Sans\",sans-serif;color:var(--sage,#72caa2);background:var(--sage-soft,#173b31)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Annual fees by month",
+    "overview": "The annual fee calendar and wallet share the first row. Use graphite or soft white surfaces, gold for the selected month and main action, and sage for waived amounts. Show monetary values with aligned digits and explicit currency.",
+    "keyCharacteristics": [
+      "Interactive anniversary calendar",
+      "Single-card wallet",
+      "Local Public Sans and Tenor Sans"
+    ],
+    "rules": [
+      {
+        "name": "The Column Rule",
+        "body": "Use tabular numerals so changing amounts stay aligned.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "Do keep the card name and annual cost visible beneath the artwork.",
+      "Do preserve each reward programme's unit."
+    ],
+    "donts": [
+      "Don't combine nominal fees with paid or waived outcomes.",
+      "Don't let wallet scrolling widen the page."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "6d2be27a63b3ddee3c2d117a56ace98682acce4bd82bdfcdb31bcab2eb418afd"
+  }
+}

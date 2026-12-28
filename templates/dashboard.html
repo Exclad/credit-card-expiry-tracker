@@ -3,43 +3,101 @@
 {% block title %}Overview{% endblock %}
 {% block content %}
 <section class="page-hero ledger-hero">
-  <div><p class="eyebrow">{{ today|date_display }}</p><h1>Overview</h1><p class="hero-copy">Your cards, fees and rewards at a glance.</p></div>
-  <div class="hero-actions"><a class="button button-primary" href="/cards/new">＋ Add a card</a><a class="button button-quiet" href="/points#record-points">Update points ↗</a></div>
+  <div><h1>Portfolio</h1><time>{{ today.strftime("%A") }}, {{ today|date_display }}</time></div>
+  <div class="hero-actions"><a class="button button-quiet" href="/points#record-points">Update points</a><a class="button ts-button button-primary" href="/cards/new"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> Add a card</a></div>
 </section>
 
-<section class="ledger-stats" aria-label="Portfolio summary">
-  <a class="ledger-stat" href="/cards"><span>Active cards</span><strong>{{ cards|length }}</strong><small>View your portfolio →</small></a>
-  <a href="/fees" class="ledger-stat"><span>Annual fees</span><strong class="stat-money"><small>{{ settings.currency }}</small> {{ '{:,.2f}'.format(annual_fee_total / 100) }}</strong><small>Across active cards · before waivers</small><small class="text-link">View fee outcomes &rarr;</small></a>
-  <a class="ledger-stat {{ 'stat-attention' if due_fee_count else '' }}" href="#fee-actions"><span>Open fee actions</span><strong>{{ open_fee_count }}</strong><small>{{ due_fee_count }} due now</small></a>
-  <a class="ledger-stat" href="/points"><span>Reward accounts</span><strong>{{ points_accounts|length }}</strong><small>{{ stale_account_count }} due for a balance check</small></a>
+<section class="portfolio" aria-label="Portfolio summary">
+  <section class="annual" aria-label="Annual fee distribution">
+    <div class="annual-top">
+      <div><h2>Annual fees before waivers</h2>
+        <strong class="nominal"><small>{{ settings.currency }}</small> {{ annual_fee_total|cents_display }}</strong>
+      </div>
+      <a class="outcomes" href="/fees" aria-label="View fee outcomes for {{ today.year }}">
+        {% for key, label in [('waived','Waived'), ('paid','Paid')] %}
+        <span>{{ label }} · {{ today.year }}<b>{{ fee_totals[key]|cents_display }}</b>{% if key in estimates %}<small>Includes estimates</small>{% endif %}</span>
+        {% endfor %}
+      </a>
+    </div>
+    {% if peak.cents %}
+    <div class="bars" role="group" aria-label="Annual fees by anniversary month">
+      {% for month in months %}
+      <button type="button" aria-label="{{ month.name }} · {{ settings.currency }} {{ month.cents|cents_display }}" aria-controls="month-{{ loop.index }}" aria-pressed="{{ 'true' if month == peak else 'false' }}" {% if not month.cents %}disabled{% endif %}>
+        <span class="track"><span style="height:{{ month.cents * 100 / peak.cents }}%"></span></span>
+        <span>{{ month.name }}</span>
+      </button>
+      {% endfor %}
+    </div>
+    <div class="month-detail" aria-live="polite">
+      {% for month in months %}
+      <div id="month-{{ loop.index }}" {% if month != peak %}hidden{% endif %}>
+        <b>{{ month.name }} · {{ settings.currency }} {{ month.cents|cents_display }}</b>
+        {% for card in month.cards %}<a href="/cards/{{ card.id }}">{{ card.bank }} {{ card.name }}</a>{% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="no-months">{{ 'Add exact fee dates to see your annual calendar.' if unplaced else 'Your calendar will appear here when you add a card with an annual fee and date.' }}</p>
+    {% endif %}
+    {% if unplaced %}<a class="unplaced" href="#missing-dates">{{ settings.currency }} {{ unplaced|cents_display }} included in total but missing exact dates</a>{% endif %}
+  </section>
+  <div class="wallet">
+    <div class="wallet-head"><h2>Wallet</h2>
+      <a class="text-link" href="/cards">{{ cards|length }} active card{{ 's' if cards|length != 1 else '' }}</a>
+      <span class="wallet-index" aria-live="polite"></span>
+      <div class="wallet-controls" hidden>
+        {% for label in ['Previous', 'Next'] %}<button type="button" aria-label="{{ label }} cards" aria-controls="wallet-list"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="{{ 'M12 4l-6 6 6 6' if loop.first else 'M8 4l6 6-6 6' }}"/></svg></button>{% endfor %}
+      </div>
+    </div>
+    <div class="deck" data-count="{{ [cards|length, 3]|min }}"><div class="wallet-list" id="wallet-list">
+      {% for card in cards %}
+      <a href="/cards/{{ card.id }}" class="wallet-link" aria-label="Open {{ card.bank }} {{ card.name }}">
+        {% if card.image_filename %}<img src="/images/{{ card.image_filename }}" alt="">{% else %}
+        {% include '_card_art.html' %}{% endif %}
+        <div class="wallet-caption"><strong>{{ card.bank }} {{ card.name }}</strong>
+        <small>{{ settings.currency }} {{ card.annual_fee_cents|cents_display }} / year</small></div>
+      </a>
+      {% else %}<a href="/cards/new" class="text-link">Add your first card</a>{% endfor %}
+    </div></div>
+  </div>
 </section>
+
+<a class="dispatch" href="/telegram">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 10 22 3l-5 18-7-7-8-4Zm8 4L22 3"/></svg>
+  <strong>Telegram</strong>
+  {% if not settings.telegram_bot_token or not settings.telegram_chat_ids %}<b>Setup required</b>
+  {% elif not settings.start_background_jobs %}<b>Worker off</b>{% endif %}
+  {% if next_alert %}<b>{{ 'Retry pending' if next_alert.last_error else 'Next · ' ~ (next_alert.scheduled_on|date_display) }}</b><span>{{ next_alert.message }}</span>
+  {% else %}<span>No reminders queued</span>{% endif %}
+  <span class="text-link">View schedule</span>
+</a>
 
 <div class="dashboard-grid">
   <section class="ledger-panel" id="fee-actions">
-    <div class="ledger-panel-heading"><div><h2>Fee actions</h2><p>Sorted by next action, with unresolved cycles kept visible.</p></div><a class="text-link" href="/cards">All cards →</a></div>
+    <div class="ledger-panel-heading"><div><h2>Fee actions</h2><p>{{ open_fee_count }} open · {{ due_fee_count }} due now</p></div><a class="text-link" href="/cards">All cards</a></div>
     {% if upcoming %}
     <div class="agenda-labels" aria-hidden="true"><span>Card / cycle</span><span>Fee</span><span>Next action</span><span>Status</span></div>
     <div class="fee-agenda">
       {% for item in upcoming %}
       <a class="agenda-row {{ 'agenda-overdue' if item.days_until < 0 else '' }}" href="/cards/{{ item.card_id }}?cycle={{ item.id }}">
-        <div class="agenda-card"><span class="agenda-art" aria-hidden="true">{% if item.image_filename %}<img src="/images/{{ item.image_filename }}" alt="">{% else %}{{ item.bank|first|upper }}{% endif %}</span><div><strong>{{ item.name }}</strong><small>{{ item.bank }} · {{ item.occurrence_date[:4] }} cycle</small></div></div>
+        <div class="agenda-card"><span class="agenda-art" aria-hidden="true">{% if item.image_filename %}<img src="/images/{{ item.image_filename }}" alt="">{% else %}<span>{{ item.action_on.strftime('%d') }}</span>{{ item.action_on.strftime('%b') }}{% endif %}</span><div><strong>{{ item.name }}</strong><small>{{ item.bank }} · {{ item.occurrence_date[:4] }} cycle</small></div></div>
         <div class="agenda-fee"><span class="sr-only">Fee </span><strong>{{ settings.currency }} {{ '{:,.2f}'.format((item.charged_amount_cents if item.charged_amount_cents is not none else item.annual_fee_cents) / 100) }}</strong>{% if item.charged_amount_cents is not none %}<small>Charged amount</small>{% endif %}</div>
         <div class="agenda-action"><strong>{{ item.action_label }}</strong><small>{% if item.is_snoozed %}Snoozed until {{ item.snoozed_until|date_display }}{% else %}{{ item.action_on|date_display }}{% endif %}</small></div>
         <div class="agenda-status"><span class="status-pill {% if item.is_snoozed %}status-warning{% elif item.days_until < 0 and item.status == 'upcoming' %}status-overdue{% else %}status-{{ item.status|replace('_', '-') }}{% endif %}">{% if item.is_snoozed %}Snoozed{% elif item.days_until < 0 and item.status == 'upcoming' %}Overdue{% else %}{{ item.status|replace('_', ' ')|title }}{% endif %}</span><small class="{{ 'value-negative' if item.days_until < 0 else '' }}">{% if item.days_until < 0 %}{{ -item.days_until }} day{{ 's' if item.days_until != -1 else '' }} overdue{% elif item.days_until == 0 %}Due today{% else %}In {{ item.days_until }} day{{ 's' if item.days_until != 1 else '' }}{% endif %}</small></div>
       </a>
       {% endfor %}
     </div>
-    {% if open_fee_count > upcoming|length %}<p class="panel-footnote">Showing {{ upcoming|length }} of {{ open_fee_count }} open cycles. <a class="text-link" href="/cards">Review all cards →</a></p>{% endif %}
-    {% else %}<div class="empty-state ledger-empty"><span class="empty-icon">✓</span><h3>No open fee actions</h3><p>{% if cards %}Unresolved fees with exact dates will appear here.{% else %}Add your first card to start tracking annual fees.{% endif %}</p><a class="text-link" href="{{ '/cards' if cards else '/cards/new' }}">{{ 'Review cards' if cards else 'Add a card' }} →</a></div>{% endif %}
+    {% if open_fee_count > upcoming|length %}<p class="panel-footnote">Showing {{ upcoming|length }} of {{ open_fee_count }} open cycles. <a class="text-link" href="/cards">Review all cards</a></p>{% endif %}
+    {% else %}<div class="empty-state ledger-empty"><span class="empty-icon">✓</span><h3>No open fee actions</h3><p>{% if cards %}Unresolved fees with exact dates will appear here.{% else %}Add your first card to start tracking annual fees.{% endif %}</p><a class="text-link" href="{{ '/cards' if cards else '/cards/new' }}">{{ 'Review cards' if cards else 'Add a card' }}</a></div>{% endif %}
     {% if missing_fee_dates %}
-    <div class="date-review"><div><span class="date-review-icon" aria-hidden="true">◷</span><div><h3>{{ missing_fee_dates|length }} card{{ 's' if missing_fee_dates|length != 1 else '' }} need{{ '' if missing_fee_dates|length != 1 else 's' }} an exact fee date</h3><p>Confirm the anniversary to enable reminders. Month-only dates stay approximate.</p></div></div><div class="date-review-links">{% for card in missing_fee_dates %}<a href="/cards/{{ card.id }}/edit">{{ card.bank }} {{ card.name }} <span>↗</span></a>{% endfor %}</div></div>
+    <div class="date-review" id="missing-dates"><div><span class="date-review-icon" aria-hidden="true">◷</span><div><h3>{{ missing_fee_dates|length }} card{{ 's' if missing_fee_dates|length != 1 else '' }} need{{ '' if missing_fee_dates|length != 1 else 's' }} an exact fee date</h3><p>Confirm the anniversary to enable reminders. Month-only dates stay approximate.</p></div></div><div class="date-review-links">{% for card in missing_fee_dates %}<a href="/cards/{{ card.id }}/edit">{{ card.bank }} {{ card.name }} <span><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></span></a>{% endfor %}</div></div>
     {% endif %}
   </section>
 
   <section class="ledger-panel dashboard-rewards">
-    <div class="ledger-panel-heading"><div><h2>Reward balances</h2><p>Each account, with its own history.</p></div><a class="text-link" href="/points">All points →</a></div>
-    {% if latest_entry %}<div class="reward-recent"><span class="eyebrow">Latest movement</span><strong>{{ latest_entry.account_name }}</strong><div><span class="{{ 'value-negative' if latest_entry.delta is not none and latest_entry.delta < 0 else ('value-positive' if latest_entry.delta else 'muted') }}">{{ movement(latest_entry.delta) }}</span><time class="js-local-datetime" datetime="{{ latest_entry.recorded_at }}">{{ latest_entry.recorded_at|date_display }}</time></div></div>{% endif %}
-    <div class="reward-grid reward-grid-compact">{% for account in points_accounts %}{{ reward_card(account) }}{% else %}<div class="empty-state ledger-empty"><h3>No reward accounts yet</h3><p>Record a balance to track points, miles or other rewards.</p><a class="text-link" href="/points">Record a balance →</a></div>{% endfor %}</div>
+    <div class="ledger-panel-heading"><div><h2>Reward balances</h2><p>{{ points_accounts|length }} account{{ "s" if points_accounts|length != 1 else "" }} · {{ stale_account_count }} due for a balance check</p></div><a class="text-link" href="/points">All points</a></div>
+    {% if latest_entry %}<div class="reward-recent"><strong>{{ latest_entry.account_name }}</strong><small>Latest movement</small><div><span class="{{ 'value-negative' if latest_entry.delta is not none and latest_entry.delta < 0 else ('value-positive' if latest_entry.delta else 'muted') }}">{{ movement(latest_entry.delta) }}</span><time class="js-local-datetime" datetime="{{ latest_entry.recorded_at }}">{{ latest_entry.recorded_at|date_display }}</time></div></div>{% endif %}
+    <div class="reward-grid reward-grid-compact">{% for account in points_accounts %}{{ reward_card(account) }}{% else %}<div class="empty-state ledger-empty"><h3>No reward accounts yet</h3><p>Record a balance to track points, miles or other rewards.</p><a class="text-link" href="/points">Record a balance</a></div>{% endfor %}</div>
   </section>
 </div>
 {% endblock %}

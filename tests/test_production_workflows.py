@@ -110,9 +110,10 @@ def test_browser_errors_have_recovery_navigation_and_api_errors_keep_status(tmp_
 def test_dashboard_counts_all_fees_and_uses_latest_points_timestamp(tmp_path):
     app=create_app(settings(tmp_path,start_background_jobs=False))
     with TestClient(app) as client:
+        today = datetime.now(app.state.settings.timezone).date()
         for i in range(10):
-            card=app.state.tracker.save_card({'bank':'B','name':str(i),'annual_fee':'10','fee_anchor_date':'2026-10-16'})
-            app.state.tracker.ensure_fee_cycle(card,date(2026,10,1))
+            card=app.state.tracker.save_card({'bank':'B','name':str(i),'annual_fee':'10','fee_anchor_date':(today + timedelta(days=15)).isoformat()})
+            app.state.tracker.ensure_fee_cycle(card,today)
         tz=app.state.settings.timezone
         app.state.tracker.record_points('A',100,'web',recorded_at=datetime(2026,10,2,tzinfo=tz))
         app.state.tracker.record_points('Z',100,'web',recorded_at=datetime(2026,9,1,tzinfo=tz))
@@ -150,7 +151,9 @@ def test_imported_exact_dates_create_cycles_without_telegram_worker(tmp_path):
         card=app.state.tracker.save_card({'bank':'B','name':'Imported','annual_fee':'10','fee_anchor_date':'2026-11-16'})
         assert not app.state.tracker.get_card(card)['cycles']
         html=client.get(f'/cards/{card}').text
-        assert 'No exact fee date yet' not in html and '16 Nov 2026 cycle' in html
+        today = datetime.now(app.state.settings.timezone).date()
+        expected = next_annual_fee(date(2026, 11, 16), today)
+        assert 'No exact fee date yet' not in html and f'16 Nov {expected.year} cycle' in html
         assert 'Imported' in client.get('/').text
 
 

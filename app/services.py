@@ -466,7 +466,12 @@ class Tracker:
                         if recorded.tzinfo is None: recorded = recorded.replace(tzinfo=self.timezone)
                         due = recorded.astimezone(self.timezone).date() + timedelta(days=account['balance_check_days'] or preferences["points_stale_days"])
                         key = f"points:{account[0]}:{due.isoformat()}"
-                        made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('points_stale','points_account',?,?,?)", (str(account[0]),due.isoformat(),key)).rowcount
+                        # Restoring an interval may make a skipped due date applicable again.
+                        made += conn.execute("""INSERT INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key)
+                            VALUES('points_stale','points_account',?,?,?)
+                            ON CONFLICT(dedupe_key) DO UPDATE SET skipped_at=NULL,last_error=NULL
+                            WHERE sent_at IS NULL AND skipped_at IS NOT NULL""",
+                            (str(account[0]),due.isoformat(),key)).rowcount
             if preferences['expiry_enabled']:
                 for expiry in conn.execute('SELECT x.* FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.resolution IS NULL AND a.archived_on IS NULL AND a.reminders_enabled=1'):
                     for lead in (30,7,0):
@@ -475,16 +480,86 @@ class Tracker:
                         made += conn.execute("INSERT OR IGNORE INTO reminders(kind,entity_type,entity_id,due_on,dedupe_key) VALUES('reward_expiry','reward_expiry',?,?,?)", (str(expiry['id']),due.isoformat(),key)).rowcount
         return made
 
+    @staticmethod
+    def _enabled_reminders(rows, preferences):
+        enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"], 'reward_expiry': preferences['expiry_enabled']}
+        return [row for row in rows if enabled.get(row["kind"]) and
+                (row["kind"] != "fee_lead" or int(row["dedupe_key"].rsplit(":", 1)[-1]) in preferences["fee_lead_days"])]
+
+    def _reminder_message(self, conn, row, preferences):
+        """Return the current message and a skip reason. Paused rows get neither."""
+        if row["entity_type"] == "fee_cycle":
+            item = conn.execute("SELECT c.cancelled_on,c.bank,c.name,c.fee_anchor_date,c.annual_fee_cents,f.occurrence_date,f.status,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?",(row["entity_id"],)).fetchone()
+            if item and item["cancelled_on"]:
+                return None, None
+            valid = item and item['status'] not in {'paid','waived'}
+            if valid and row['kind'] == 'fee_lead':
+                valid = (item['status'] == 'upcoming' and item['fee_anchor_date'] and item['annual_fee_cents'] > 0
+                         and annual_occurrence(date.fromisoformat(item['fee_anchor_date']), date.fromisoformat(item['occurrence_date']).year).isoformat() == item['occurrence_date']
+                         and int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days'])
+            if valid and row['kind'] == 'waiver_followup':
+                valid = item['status'] == 'waiver_requested' and item['next_follow_up_on'] == row['due_on']
+            if not valid:
+                return None, 'no longer applicable'
+            action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
+            message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
+        elif row['entity_type'] == 'reward_expiry':
+            item = conn.execute('SELECT x.*,a.name,a.archived_on,a.reminders_enabled FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.id=?', (row['entity_id'],)).fetchone()
+            if item and (item['archived_on'] or not item['reminders_enabled']):
+                return None, None
+            prefix = f"expiry:{item['id']}:{item['expires_on']}:{item['amount']}:lead:" if item else ''
+            if not item or item['resolution'] or not row['dedupe_key'].startswith(prefix):
+                return None, 'expiry no longer applicable'
+            message = f"{item['name']}: {item['amount']:,} rewards expire on {item['expires_on']}. Confirm redemption or expiry in the ledger; the balance is unchanged."
+        else:
+            item = conn.execute("SELECT a.name,a.archived_on,a.reminders_enabled,a.balance_check_days,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
+            if item and (item['archived_on'] or not item['reminders_enabled']):
+                return None, None
+            recorded = datetime.fromisoformat(item['recorded_at']) if item else None
+            if recorded and recorded.tzinfo is None: recorded = recorded.replace(tzinfo=self.timezone)
+            due = recorded.astimezone(self.timezone).date() + timedelta(days=item['balance_check_days'] or preferences['points_stale_days']) if recorded else None
+            if not due or due.isoformat() != row['due_on']:
+                return None, 'balance already updated'
+            message = f"{item['name']}: balance check due {row['due_on']}"
+        return message, None
+
+    def notification_queue(self, preferences):
+        """Read-only preview. Keep paused and superseded facts out of the schedule."""
+        queue = []
+        today = datetime.now(self.timezone).date().isoformat()
+        seen = set()
+        with self.db.connect() as conn:
+            rows = conn.execute("""SELECT r.*, max(r.due_on, coalesce(f.snoozed_until, '')) scheduled_on
+                FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER)
+                WHERE r.sent_at IS NULL AND r.skipped_at IS NULL
+                ORDER BY scheduled_on DESC, r.due_on DESC, r.id DESC""")
+            for row in self._enabled_reminders(rows, preferences):
+                message, _ = self._reminder_message(conn, row, preferences)
+                if not message:
+                    continue
+                if row['kind'] in {'fee_lead', 'reward_expiry'}:
+                    # Missed thresholds and leads deferred to the same snooze date collapse.
+                    key = (row['kind'], row['entity_id'], max(today, row['scheduled_on']))
+                    if key in seen or self._later_threshold_sent(conn, row):
+                        continue
+                    seen.add(key)
+                queue.append(dict(row, message=message))
+        return queue[::-1]
+
+    @staticmethod
+    def _later_threshold_sent(conn, row):
+        prefix = row['dedupe_key'].rsplit(':', 1)[0] + ':%'
+        return conn.execute("""SELECT 1 FROM reminders WHERE kind=? AND entity_id=? AND due_on>?
+            AND sent_at IS NOT NULL AND dedupe_key LIKE ?""",
+            (row['kind'], row['entity_id'], row['due_on'], prefix)).fetchone()
+
     def deliver_due(self, today: date, send: Callable[[str], None], *, send_reminder=None) -> int:
         preferences = self.telegram_preferences()
-        enabled = {"fee_lead": preferences["fee_lead_enabled"], "waiver_followup": preferences["waiver_enabled"], "points_stale": preferences["points_enabled"], 'reward_expiry': preferences['expiry_enabled']}
         sent = 0
         with self.db.connect() as conn:
             rows = conn.execute("""SELECT r.* FROM reminders r LEFT JOIN fee_cycles f ON r.entity_type='fee_cycle' AND f.id=CAST(r.entity_id AS INTEGER) LEFT JOIN cards c ON f.card_id=c.id
               WHERE r.sent_at IS NULL AND r.skipped_at IS NULL AND r.due_on<=? AND (r.next_attempt_at IS NULL OR r.next_attempt_at<=?) AND (r.entity_type!='fee_cycle' OR c.cancelled_on IS NULL) AND (f.snoozed_until IS NULL OR f.snoozed_until<=? OR r.entity_type!='fee_cycle') ORDER BY r.due_on,r.id""", (today.isoformat(),now_iso(self.timezone),today.isoformat())).fetchall()
-        rows = [row for row in rows if enabled.get(row["kind"], False)]
-        rows = [row for row in rows if row['kind'] != 'fee_lead' or
-                int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days']]
+        rows = self._enabled_reminders(rows, preferences)
         eligible = []
         with self.db.connect() as conn:
             for row in rows:
@@ -504,8 +579,7 @@ class Tracker:
         with self.db.connect() as conn:
             for row in rows:
                 key = (row['kind'],row['entity_id'])
-                prefix = row['dedupe_key'].rsplit(':',1)[0] + ':%'
-                later_sent = row['kind'] in {'fee_lead','reward_expiry'} and conn.execute("SELECT 1 FROM reminders WHERE kind=? AND entity_id=? AND due_on>? AND sent_at IS NOT NULL AND dedupe_key LIKE ?", (row['kind'],row['entity_id'],row['due_on'],prefix)).fetchone()
+                later_sent = row['kind'] in {'fee_lead','reward_expiry'} and self._later_threshold_sent(conn, row)
                 if row['kind'] in {'fee_lead','reward_expiry'} and (latest_lead[key] != row['id'] or later_sent):
                     conn.execute("UPDATE reminders SET skipped_at=?,last_error='superseded by later threshold' WHERE id=?",(now_iso(self.timezone),row["id"]))
                     latest_lead[key] = None if later_sent else latest_lead[key]
@@ -513,40 +587,11 @@ class Tracker:
         for row in rows:
             try:
                 with self.db.connect() as conn:
-                    if row["entity_type"] == "fee_cycle":
-                        item = conn.execute("SELECT c.bank,c.name,c.fee_anchor_date,c.annual_fee_cents,f.occurrence_date,f.status,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE f.id=?",(row["entity_id"],)).fetchone()
-                        valid = item and item['status'] not in {'paid','waived'}
-                        if valid and row['kind'] == 'fee_lead':
-                            valid = (item['status'] == 'upcoming' and item['fee_anchor_date'] and item['annual_fee_cents'] > 0
-                                     and annual_occurrence(date.fromisoformat(item['fee_anchor_date']), date.fromisoformat(item['occurrence_date']).year).isoformat() == item['occurrence_date']
-                                     and int(row['dedupe_key'].rsplit(':',1)[-1]) in preferences['fee_lead_days'])
-                        if valid and row['kind'] == 'waiver_followup':
-                            valid = item['status'] == 'waiver_requested' and item['next_follow_up_on'] == row['due_on']
-                        if not valid:
-                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='no longer applicable' WHERE id=?", (now_iso(self.timezone), row['id']))
-                            continue
-                        action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
-                        message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
-                    elif row['entity_type'] == 'reward_expiry':
-                        item = conn.execute('SELECT x.*,a.name,a.archived_on,a.reminders_enabled FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.id=?', (row['entity_id'],)).fetchone()
-                        if item and (item['archived_on'] or not item['reminders_enabled']):
-                            continue
-                        prefix = f"expiry:{item['id']}:{item['expires_on']}:{item['amount']}:lead:" if item else ''
-                        if not item or item['resolution'] or not row['dedupe_key'].startswith(prefix):
-                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='expiry no longer applicable' WHERE id=?", (now_iso(self.timezone),row['id']))
-                            continue
-                        message = f"{item['name']}: {item['amount']:,} rewards expire on {item['expires_on']}. Confirm redemption or expiry in the ledger; the balance is unchanged."
-                    else:
-                        item = conn.execute("SELECT a.name,a.archived_on,a.reminders_enabled,a.balance_check_days,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
-                        if item and (item['archived_on'] or not item['reminders_enabled']):
-                            continue
-                        recorded = datetime.fromisoformat(item['recorded_at']) if item else None
-                        if recorded and recorded.tzinfo is None: recorded = recorded.replace(tzinfo=self.timezone)
-                        due = recorded.astimezone(self.timezone).date() + timedelta(days=item['balance_check_days'] or preferences['points_stale_days']) if recorded else None
-                        if not due or due.isoformat() != row['due_on']:
-                            conn.execute("UPDATE reminders SET skipped_at=?,last_error='balance already updated' WHERE id=?", (now_iso(self.timezone), row['id']))
-                            continue
-                        message = f"{item['name']}: balance check due {row['due_on']}"
+                    message, reason = self._reminder_message(conn, row, preferences)
+                    if reason:
+                        conn.execute("UPDATE reminders SET skipped_at=?,last_error=? WHERE id=?", (now_iso(self.timezone), reason, row["id"]))
+                    if not message:
+                        continue
                 if send_reminder:
                     send_reminder(row['id'], message)
                 else:
