@@ -12,7 +12,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 from .db import Database
-from .domain import FEE_STATUSES, classify_points_delta, next_annual_fee, parse_money
+from .domain import FEE_STATUSES, classify_points_delta, display_date, next_annual_fee, parse_money
 from .domain import annual_occurrence
 from .telegram import safe_delivery_error
 
@@ -151,6 +151,15 @@ class Tracker:
             SELECT CAST(entity_id AS INTEGER) FROM reminders WHERE entity_type='fee_cycle'
           )""", (card_id, occurrence))
 
+    def cycles_by_card(self) -> dict[str, list]:
+        """Every fee date of each active card, oldest first, with when a waiver was last requested."""
+        grouped: dict[str, list] = {}
+        with self.db.connect() as conn:
+            for row in conn.execute("""SELECT f.*,(SELECT max(e.happened_on) FROM fee_events e WHERE e.cycle_id=f.id AND e.status='waiver_requested') asked_on
+              FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL ORDER BY f.occurrence_date,f.id"""):
+                grouped.setdefault(row["card_id"], []).append(row)
+        return grouped
+
     def transition_fee(self, cycle_id: int, status: str, happened_on: date, note: str = "", idempotency_key: str | None = None, next_follow_up_on: date | None = None, amount=None):
         if status not in FEE_STATUSES:
             raise ValueError("Invalid fee status")
@@ -242,6 +251,24 @@ class Tracker:
             accounts = conn.execute("""SELECT a.*,e.balance,e.delta,e.classification,e.cause,e.recorded_at,(SELECT count(*) FROM card_points_accounts l WHERE l.account_id=a.id) linked_card_count FROM points_accounts a LEFT JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE (? OR a.archived_on IS NULL) ORDER BY a.name""", (include_archived,)).fetchall()
             history = conn.execute("SELECT e.*,a.name account_name,a.archived_on FROM points_entries e JOIN points_accounts a ON a.id=e.account_id ORDER BY julianday(recorded_at) DESC,e.id DESC LIMIT 100").fetchall()
             return accounts, history
+
+    def accounts_by_card(self) -> dict[str, list]:
+        """Active reward accounts linked to each card. A shared pool appears under every card in it."""
+        grouped: dict[str, list] = {}
+        accounts = {row["id"]: row for row in self.points_dashboard()[0]}
+        with self.db.connect() as conn:
+            for card_id, account_id in conn.execute("SELECT card_id,account_id FROM card_points_accounts ORDER BY account_id").fetchall():
+                if account_id in accounts:
+                    grouped.setdefault(card_id, []).append(accounts[account_id])
+        return grouped
+
+    def cards_by_account(self) -> dict[int, list]:
+        """Active cards linked to each reward account."""
+        grouped: dict[int, list] = {}
+        with self.db.connect() as conn:
+            for row in conn.execute("SELECT l.account_id,c.* FROM card_points_accounts l JOIN cards c ON c.id=l.card_id WHERE c.cancelled_on IS NULL ORDER BY c.bank,c.name").fetchall():
+                grouped.setdefault(row["account_id"], []).append(row)
+        return grouped
 
     def reward_account(self, account_id: int):
         accounts, _ = self.points_dashboard(include_archived=True)
@@ -501,8 +528,12 @@ class Tracker:
                 valid = item['status'] == 'waiver_requested' and item['next_follow_up_on'] == row['due_on']
             if not valid:
                 return None, 'no longer applicable'
-            action = "follow up on the waiver" if row["kind"] == "waiver_followup" else "review the annual fee"
-            message = f"{item['bank']} {item['name']}: {action} by {row['due_on']} (fee date {item['occurrence_date']}, status {item['status'].replace('_',' ')})"
+            # due_on is when to send the prompt. Name the fee date as the deadline instead.
+            fee_date = display_date(item['occurrence_date'])
+            if row["kind"] == "waiver_followup":
+                message = f"{item['bank']} {item['name']}: follow up on your waiver request (fee date {fee_date})"
+            else:
+                message = f"{item['bank']} {item['name']}: annual fee date is {fee_date}. Review the fee or request a waiver."
         elif row['entity_type'] == 'reward_expiry':
             item = conn.execute('SELECT x.*,a.name,a.archived_on,a.reminders_enabled FROM reward_expiries x JOIN points_accounts a ON a.id=x.account_id WHERE x.id=?', (row['entity_id'],)).fetchone()
             if item and (item['archived_on'] or not item['reminders_enabled']):
@@ -510,7 +541,7 @@ class Tracker:
             prefix = f"expiry:{item['id']}:{item['expires_on']}:{item['amount']}:lead:" if item else ''
             if not item or item['resolution'] or not row['dedupe_key'].startswith(prefix):
                 return None, 'expiry no longer applicable'
-            message = f"{item['name']}: {item['amount']:,} rewards expire on {item['expires_on']}. Confirm redemption or expiry in the ledger; the balance is unchanged."
+            message = f"{item['name']}: {item['amount']:,} rewards expire on {display_date(item['expires_on'])}. Confirm redemption or expiry in the ledger; the balance is unchanged."
         else:
             item = conn.execute("SELECT a.name,a.archived_on,a.reminders_enabled,a.balance_check_days,e.recorded_at FROM points_accounts a JOIN points_entries e ON e.id=(SELECT id FROM points_entries WHERE account_id=a.id ORDER BY julianday(recorded_at) DESC,id DESC LIMIT 1) WHERE a.id=?",(row["entity_id"],)).fetchone()
             if item and (item['archived_on'] or not item['reminders_enabled']):
@@ -520,7 +551,7 @@ class Tracker:
             due = recorded.astimezone(self.timezone).date() + timedelta(days=item['balance_check_days'] or preferences['points_stale_days']) if recorded else None
             if not due or due.isoformat() != row['due_on']:
                 return None, 'balance already updated'
-            message = f"{item['name']}: balance check due {row['due_on']}"
+            message = f"{item['name']}: balance check due {display_date(row['due_on'])}"
         return message, None
 
     def notification_queue(self, preferences):

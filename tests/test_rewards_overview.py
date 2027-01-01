@@ -25,7 +25,7 @@ def test_latest_movement_follows_real_time_across_accounts_and_offsets(tmp_path)
             assert 'Citi Rewards Points' in response.text and 'UOB UNI$' in response.text
             assert 'UNI$ stays together' not in response.text and 'One shared pool' not in response.text
         summary = client.get('/points').text.split('class="latest-movement"',1)[1].split('</section>',1)[0]
-        assert 'Citi Rewards Points' in summary and '↑ 200' in summary and '↑ 100' not in summary
+        assert 'Citi Rewards Points' in summary and '+200' in summary and '+100' not in summary
 
 
 def test_account_selector_uses_existing_ids_and_replayed_submission_is_safe(tmp_path):
@@ -122,7 +122,7 @@ def test_overdue_action_opens_its_cycle_and_errors_keep_selected_cycle(tmp_path)
         detail = client.get(f'/cards/{card}?cycle={old["id"]}')
         assert detail.context['cycles'][0]['id']==old['id']
         assert f'/fee-cycles/{old["id"]}/status' in detail.text
-        assert 'Review overdue fee' in detail.text
+        assert 'It’s 2 days overdue' in detail.text
         assert f'name="return_to" value="/cards/{card}?cycle={old["id"]}"' in detail.text
         invalid = client.post(f'/fee-cycles/{old["id"]}/snooze',data={'csrf_token':token,'until':'bad date'})
         assert invalid.status_code==422 and invalid.context['cycles'][0]['id']==old['id']
@@ -151,11 +151,12 @@ def test_fee_calendar_reconciles_active_cards_and_undated_costs(tmp_path):
     app = create_app(make_settings(tmp_path))
     with TestClient(app) as client:
         tracker = app.state.tracker
-        assert client.get('/').context['peak']['cents'] == 0
+        assert client.get('/fees').context['peak']['cents'] == 0
         for name, fee, anchor in [('A', '100', '2024-02-29'), ('B', '90.55', '2024-02-10'),
                                   ('C', '170', '2024-04-01'), ('D', '50', ''), ('E', '0', '')]:
             tracker.save_card(dict(bank='Test', name=name, annual_fee=fee, fee_anchor_date=anchor))
-        context = client.get('/').context
+        context = client.get('/fees').context
+        assert client.get('/').context['annual_fee_total'] == context['annual_fee_total']
         assert context['peak']['name'] == 'Feb'
         assert context['peak']['cents'] == 19055
         assert len(context['peak']['cards']) == 2

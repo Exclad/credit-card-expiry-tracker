@@ -83,7 +83,7 @@ def test_per_account_interval_and_pause_apply_to_real_scheduler(tmp_path):
     assert tracker.deliver_due(today,messages.append)==0
     tracker.save_reward_account(account,'A','generic',7,True,[])
     tracker.schedule_reminders(today)
-    assert tracker.deliver_due(today,messages.append)==1 and '2026-09-08' in messages[0]
+    assert tracker.deliver_due(today,messages.append)==1 and '08 Sept 2026' in messages[0]
 
 
 def test_expiry_replay_partial_amounts_and_resolution_never_change_balance(tmp_path):
@@ -108,7 +108,7 @@ def test_expiry_reminders_catch_up_once_retry_survive_restart_and_follow_edits(t
     tracker.schedule_reminders(today); tracker.schedule_reminders(today)
     messages=[]
     assert tracker.deliver_due(today,messages.append)==1 # Suppress missed 30-day threshold.
-    assert '100 rewards expire on 2026-10-05' in messages[0]
+    assert '100 rewards expire on 05 Oct 2026' in messages[0]
     tracker = Tracker(tracker.db)
     assert tracker.deliver_due(today,messages.append)==0
     # A corrected amount/date is a new confirmed fact, not suppressed by the old send.
@@ -121,7 +121,7 @@ def test_expiry_reminders_catch_up_once_retry_survive_restart_and_follow_edits(t
         assert retry['next_attempt_at'] and retry['sent_at'] is None
         conn.execute('UPDATE reminders SET next_attempt_at=NULL WHERE id=?',(retry['id'],))
     assert Tracker(tracker.db).deliver_due(today,messages.append)==1
-    assert '200 rewards expire on 2026-10-03' in messages[-1]
+    assert '200 rewards expire on 03 Oct 2026' in messages[-1]
     tracker.resolve_reward_expiry(account,expiry,'redeemed')
     tracker.schedule_reminders(today+timedelta(days=1))
     assert tracker.deliver_due(today+timedelta(days=1),messages.append)==0
@@ -182,7 +182,7 @@ def test_expiry_worker_retries_only_failed_recipient_after_database_restart(tmp_
 def test_fee_report_formats_large_cent_values_exactly_and_renders_empty_state(tmp_path):
     app=create_app(make_settings(tmp_path))
     with TestClient(app) as client:
-        assert 'No fee outcomes or open cycles' in client.get('/fees').text
+        assert ' yet.</p>' in client.get('/fees').text and 'No fees in ' in client.get('/fees').text
         tracker=app.state.tracker; today=datetime.now(tracker.timezone).date()
         card=tracker.save_card({'bank':'B','name':'Large fee','annual_fee':'0','fee_anchor_date':today.isoformat()})
         cycle=tracker.ensure_fee_cycle(card,today)

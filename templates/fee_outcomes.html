@@ -1,10 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Fee outcomes{% endblock %}
+{% from "_parts.html" import icon, station, when, line, notice with context %}
+{% block title %}Fees in {{ year }}{% endblock %}
 {% block content %}
-<a class="back-link" href="/">← Overview</a>
-<section class="page-hero ledger-hero"><div><p class="eyebrow">Annual review</p><h1>Fee outcomes</h1><p class="hero-copy">Fees paid, fees waived and cycles still awaiting resolution.</p></div><form class="fee-year" method="get" action="/fees"><label class="field"><span>Year</span><select name="year">{% for item in years %}<option value="{{ item }}" {% if item == year %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></label><button class="button button-quiet">View year</button></form></section>
-<section class="ledger-stats fee-outcome-stats" aria-label="Fee totals for {{ year }}">{% for key,label in [('paid','Fees paid'),('waived','Fees waived'),('unresolved','Unresolved fees')] %}<article class="ledger-stat"><span>{{ label }}</span><strong class="stat-money"><small>{{ settings.currency }}</small> {{ totals[key]|cents_display }}</strong><small>{{ year }} · {{ 'By outcome date' if key != 'unresolved' else 'By fee-cycle date' }}</small></article>{% endfor %}</section>
-<p class="muted outcome-explanation">Paid and waived totals include archived cards and count each completed cycle once, in the year it was resolved. Unresolved fees include active cards only. Upcoming fees are projections, not charges.</p>
-{% if estimated_count %}<p class="outcome-estimate">{{ estimated_count }} amount{{ 's' if estimated_count != 1 else '' }} {{ 'are' if estimated_count != 1 else 'is' }} estimated from the recorded annual fee because no actual amount was entered. Estimates are included in the totals and labelled below.</p>{% endif %}
-<div class="history-table-wrap"><table class="history-table fee-outcomes-table"><thead><tr><th>Card / cycle</th><th>Report date</th><th>Outcome</th><th>Amount</th><th>Basis</th></tr></thead><tbody>{% for row in outcomes %}<tr><td><a class="text-link" href="/cards/{{ row.card_id }}?cycle={{ row.id }}">{{ row.bank }} {{ row.name }}</a><small>{{ row.occurrence_date|date_display }} cycle</small></td><td>{{ row.report_date|date_display }}</td><td><span class="status-pill status-{{ row.status|replace('_','-') }}">{{ row.status|replace('_',' ')|title }}</span></td><td>{{ settings.currency }} {{ row.amount_cents|cents_display }}</td><td>{{ 'Estimated' if row.amount_estimated else 'Recorded amount' }}</td></tr>{% else %}<tr><td colspan="5" class="table-empty">No fee outcomes or open cycles for {{ year }}.</td></tr>{% endfor %}</tbody></table></div>
+<section class="main" aria-label="Fees in {{ year }}">
+  {{ notice(flash|default('')) }}
+  <h1>Fees in {{ year }}</h1>
+  <nav class="year-pick" aria-label="Year">{% for item in years|sort %}<a href="/fees?year={{ item }}"{% if item == year %} aria-current="page"{% endif %}>{{ item }}</a>{% endfor %}</nav>
+  <dl class="totals">
+    {% for key, label, state in [('waived', 'Waived', 'waived'), ('paid', 'Paid', 'paid'), ('unresolved', 'Still open', 'open')] %}<div><dt>{{ station(state) }}{{ label }}</dt><dd>{{ settings.currency }} {{ totals[key]|cents_display }}</dd></div>{% endfor %}
+  </dl>
+  <p class="note">Waived and paid fees count in the year they were settled, and include archived cards. Open fees sit on their fee date and only count cards you still hold.</p>
+  {% if estimated_count %}<p class="aside-line">{{ estimated_count }} {{ 'amounts are' if estimated_count != 1 else 'amount is' }} the card’s usual fee, because no exact amount was entered.</p>{% endif %}
+
+  <section aria-labelledby="year-cost"><h2 id="year-cost">What your cards cost in a full year</h2>
+    <p class="headline">{{ settings.currency }} {{ annual_fee_total|cents_display }} before any waivers</p>
+    {% if peak.cents %}
+    <div class="months" role="group" aria-label="Annual fees by month">{% for month in months %}<button type="button" aria-label="{{ month.full }}, {{ settings.currency }} {{ month.cents|cents_display }}" aria-controls="month-{{ loop.index }}" aria-pressed="{{ 'true' if month == peak else 'false' }}"{% if not month.cents %} disabled{% endif %}>{{ station('open') }}<span aria-hidden="true">{{ month.name[0] }}<span class="long">{{ month.name[1:] }}</span></span></button>{% endfor %}</div>
+    <div class="month-cards" aria-live="polite">{% for month in months %}{% if month.cents %}<div id="month-{{ loop.index }}"{% if month != peak %} hidden{% endif %}><h3>{{ month.full }}</h3><dl class="facts">{% for card in month.cards %}<div><dt><a href="/cards/{{ card.id }}">{{ card|card_label }}</a></dt><dd>{{ settings.currency }} {{ card.annual_fee_cents|cents_display }}</dd></div>{% endfor %}</dl></div>{% endif %}{% endfor %}</div>
+    {% elif not unplaced %}<p class="note">Add a card with an annual fee to see when its cost falls.</p>{% endif %}
+    {% if undated %}<p class="aside-line">{{ settings.currency }} {{ unplaced|cents_display }} of this has no fee date yet: {% for card in undated %}<a href="/cards/{{ card.id }}/edit#fee-date">{{ card|card_label }}</a>{{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+  </section>
+</section>
+<section class="side" aria-label="{{ year }}, fee by fee">
+  <div class="side-head"><h2>{{ year }}, fee by fee</h2></div>
+  {% if rows %}
+  {% call(row) line(rows, 'Fees in ' ~ year) %}
+  <a class="stop-row" href="{{ row.href }}">{{ when(row) }}{{ station(row.state) }}<span class="stop-text"><b>{{ row.title }}</b><span>{{ 'Not recorded yet' if row.state == 'late' else row.sub }}</span></span><span class="stop-amount">{{ settings.currency }} {{ row.outcome.amount_cents|cents_display }}{% if row.outcome.amount_estimated %}<small>Usual fee</small>{% endif %}</span></a>
+  {% endcall %}
+  {% else %}<p class="side-note">No fees in {{ year }} yet.</p>{% endif %}
+</section>
 {% endblock %}

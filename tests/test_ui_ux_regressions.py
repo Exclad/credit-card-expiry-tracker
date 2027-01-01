@@ -1,11 +1,15 @@
-from datetime import date
+import re
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+from app import config
 from app.config import Settings
 from app.main import create_app, display_date, parse_user_date
+from app.route import page_date
 
 
 def make_settings(tmp_path):
@@ -77,8 +81,8 @@ def test_lifecycle_buttons_follow_transitions(tmp_path):
         cycle = app.state.tracker.get_card(card_id)["cycles"][0]
         app.state.tracker.transition_fee(cycle["id"], "waiver_requested", date(2026, 9, 21))
         html = client.get(created.headers["location"]).text
-        assert "Mark waived" in html and "Mark paid" in html
-        assert "Mark charged" not in html and "Request waiver" not in html
+        assert "They waived it" in html and "I paid it" in html
+        assert "It’s been charged" not in html and "I’ve asked for a waiver" not in html
 
 
 def test_filtered_empty_and_archive_restore_export(tmp_path):
@@ -117,8 +121,6 @@ def test_shared_js_guards_september_and_points_focus(tmp_path):
     script = (Path(__file__).parents[1] / "static" / "app.js").read_text(encoding="utf-8")
     assert "Septt" not in script and "event.preventDefault()" in script
     assert "history.replaceState(null, '', '#record-points')" in script
-    css = (Path(__file__).parents[1] / "static" / "app.css").read_text(encoding="utf-8")
-    assert css.rfind("@media (max-width: 360px) { .points-lead-summary") > css.rfind("@media (max-width: 420px) { .points-lead-summary")
 
 
 def test_dashboard_latest_reward_movement_formats_timestamp(tmp_path):
@@ -144,3 +146,70 @@ def test_cancelled_cards_do_not_schedule_or_deliver_reminders(tracker, db):
 def test_publish_keeps_telegram_dashboard_navigation(tmp_path):
     with TestClient(create_app(make_settings(tmp_path))) as client:
         assert 'href="/telegram"' in client.get("/").text
+
+
+def test_overdue_fee_offers_a_snooze_date_that_is_accepted(tmp_path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        token = client.get("/").cookies["csrf_token"]
+        today = datetime.now(ZoneInfo("Asia/Singapore")).date()
+        tracker = app.state.tracker
+        card = tracker.save_card({"bank": "DBS", "name": "Late", "annual_fee": "100", "fee_anchor_date": (today - timedelta(days=400)).isoformat()})
+        overdue = tracker.ensure_fee_cycle(card, today - timedelta(days=60))
+        assert overdue["occurrence_date"] < today.isoformat()
+        url = f"/cards/{card}?cycle={overdue['id']}"
+
+        def offered():
+            return parse_user_date(re.search(r'id="snooze-until"[^>]*value="([^"]+)"', client.get(url).text).group(1))
+
+        assert offered() == today + timedelta(days=7)
+        saved = client.post(f"/fee-cycles/{overdue['id']}/snooze", data={"csrf_token": token, "until": offered().isoformat()}, follow_redirects=False)
+        assert saved.status_code == 303
+        later = today + timedelta(days=20)
+        tracker.snooze_fee(overdue["id"], later)
+        assert offered() == later
+
+
+def test_card_list_shows_next_anniversary_and_archive_keeps_recorded_date(tmp_path):
+    app = create_app(make_settings(tmp_path))
+    with TestClient(app) as client:
+        today = datetime.now(ZoneInfo("Asia/Singapore")).date()
+        anchor = date(today.year - 3, 1, 1)
+        upcoming = date(today.year + (today > date(today.year, 1, 1)), 1, 1)
+        card = app.state.tracker.save_card({"bank": "UOB", "name": "One", "annual_fee": "100", "fee_anchor_date": anchor.isoformat()})
+        active = client.get("/cards").text
+        assert f"Next fee {page_date(upcoming)}" in active and page_date(anchor) not in active
+        app.state.tracker.delete_card(card)
+        assert page_date(anchor) in client.get("/cards?archived=1").text
+
+
+def test_bundled_artwork_fills_gaps_but_configured_folder_wins(tmp_path):
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    (bundled / "shared.png").write_bytes(b"bundled")
+    (bundled / "only-bundled.png").write_bytes(b"bundled")
+    (tmp_path / "secret.png").write_bytes(b"secret")
+    with TestClient(create_app(replace(make_settings(tmp_path), bundled_image_dir=bundled))) as client:
+        (tmp_path / "images" / "shared.png").write_bytes(b"mine")
+        assert client.get("/images/shared.png").content == b"mine"
+        assert client.get("/images/only-bundled.png").content == b"bundled"
+        assert client.get("/images/missing.png").status_code == 404
+        assert client.get("/images/..%5Csecret.png").status_code == 404
+        form = client.get("/cards/new")
+        assert form.text.count('data-image-choice="shared.png"') == 1
+        token = client.cookies["csrf_token"]
+        created = client.post("/cards", data={"csrf_token": token, "bank": "UOB", "name": "Art", "annual_fee": "0", "image_filename": "only-bundled.png"}, follow_redirects=False)
+        assert created.status_code == 303
+
+
+def test_settings_use_bundled_artwork_only_when_it_is_shipped(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "BUNDLED_IMAGE_DIR", tmp_path / "absent")
+    assert config.load_settings().bundled_image_dir is None
+    (tmp_path / "absent").mkdir()
+    assert config.load_settings().bundled_image_dir == tmp_path / "absent"
+
+
+def test_hidden_elements_stay_hidden_despite_display_rules():
+    css = (Path(__file__).parents[1] / "static" / "app.css").read_text(encoding="utf-8")
+    assert "[hidden] { display: none !important; }" in css

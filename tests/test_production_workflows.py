@@ -44,12 +44,12 @@ def test_charged_fee_can_request_waiver_and_terminal_states_hide_actions(tmp_pat
         endpoint=f"/fee-cycles/{cycle['id']}/status"
         client.post(endpoint,data={'csrf_token':token,'status':'charged'})
         html=client.get(url).text
-        assert 'Record waiver request' in html and 'Mark charged' not in html
+        assert 'I’ve asked for a waiver' in html and 'It’s been charged' not in html
         assert client.post(endpoint,data={'csrf_token':token,'status':'waiver_requested'}).status_code==200
         client.post(endpoint,data={'csrf_token':token,'status':'waived'})
         html=client.get(url).text
-        assert 'Mark waived' not in html and 'Record waiver request' not in html
-        assert 'Waiver Requested' in html and 'Waived' in html
+        assert 'They waived it' not in html and 'I’ve asked for a waiver' not in html
+        assert 'Asked for a waiver' in html and 'Waived' in html
 
 
 def test_fee_date_changes_replace_only_untouched_cycles(tracker,db):
@@ -111,17 +111,19 @@ def test_dashboard_counts_all_fees_and_uses_latest_points_timestamp(tmp_path):
     app=create_app(settings(tmp_path,start_background_jobs=False))
     with TestClient(app) as client:
         today = datetime.now(app.state.settings.timezone).date()
+        cards=[]
         for i in range(10):
             card=app.state.tracker.save_card({'bank':'B','name':str(i),'annual_fee':'10','fee_anchor_date':(today + timedelta(days=15)).isoformat()})
-            app.state.tracker.ensure_fee_cycle(card,today)
+            app.state.tracker.ensure_fee_cycle(card,today); cards.append(card)
         tz=app.state.settings.timezone
         app.state.tracker.record_points('A',100,'web',recorded_at=datetime(2026,10,2,tzinfo=tz))
         app.state.tracker.record_points('Z',100,'web',recorded_at=datetime(2026,9,1,tzinfo=tz))
         response=client.get('/')
-        assert response.context['open_fee_count']==10 and len(response.context['upcoming'])==8
-        assert 'Showing 8 of 10 open cycles' in response.text
+        # Every open fee is a stop on the line; nothing is cut off.
+        assert response.context['open_fee_count']==10 and len(response.context['upcoming'])==10
+        assert all(f'href="/cards/{card}?cycle=' in response.text for card in cards)
         assert response.context['latest_entry']['account_name']=='A'
-        assert '02 Oct 2026' in response.text
+        assert '>2 Oct 2026<' in response.text
 
 
 def test_points_latest_movement_across_all_accounts_and_reminder_preference(tmp_path):
@@ -135,8 +137,8 @@ def test_points_latest_movement_across_all_accounts_and_reminder_preference(tmp_
         tracker.save_telegram_preferences({'fee_lead_enabled':False,'waiver_repeat_days':7,'points_enabled':True,'points_stale_days':60})
         html=client.get('/points').text
         lead=html.split('class="latest-movement"',1)[1].split('</section>',1)[0]
-        assert '<h2>Other</h2>' in lead and '↓ 10' in lead and '↑ 50' not in lead
-        assert '↑ 50' in html  # Every account retains its own movement.
+        assert '<h2>Other</h2>' in lead and '−10' in lead and '+50' not in lead
+        assert '+50' in html  # Every account retains its own movement.
         assert 'Reminder after 60 days' in html
 
 
@@ -153,7 +155,7 @@ def test_imported_exact_dates_create_cycles_without_telegram_worker(tmp_path):
         html=client.get(f'/cards/{card}').text
         today = datetime.now(app.state.settings.timezone).date()
         expected = next_annual_fee(date(2026, 11, 16), today)
-        assert 'No exact fee date yet' not in html and f'16 Nov {expected.year} cycle' in html
+        assert 'No exact fee date yet' not in html and '16 Nov' in html and f'{expected:%A} 16 November' in html
         assert 'Imported' in client.get('/').text
 
 

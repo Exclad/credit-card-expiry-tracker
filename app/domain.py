@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 FEE_STATUSES = ("upcoming", "charged", "waiver_requested", "waived", "paid")
@@ -17,6 +17,21 @@ def next_annual_fee(anchor: date, today: date) -> date:
         return anchor
     candidate = annual_occurrence(anchor, today.year)
     return candidate if candidate >= today else annual_occurrence(anchor, today.year + 1)
+
+
+def display_date(value: object) -> str:
+    """Format a stored ISO date or timestamp for people, e.g. 21 Sept 2026."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00")).date()
+    except ValueError:
+        try:
+            parsed = date.fromisoformat(raw)
+        except ValueError:
+            return raw
+    return parsed.strftime("%d %b %Y").replace(" Sep ", " Sept ")
 
 
 def parse_money(value: str | int | float | Decimal | None) -> Decimal:

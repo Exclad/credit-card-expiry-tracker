@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 4
@@ -104,6 +104,7 @@ class Database:
 
     def backup(self, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as source, sqlite3.connect(destination) as target:
+        # sqlite3's own context manager leaves the file open, and Windows cannot delete an open file.
+        with self.connect() as source, closing(sqlite3.connect(destination)) as target:
             source.backup(target)
         return destination

@@ -6,6 +6,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
+# Artwork shipped with the source checkout. Container images do not include it.
+BUNDLED_IMAGE_DIR = Path(__file__).resolve().parents[1] / "card_images"
+
+
 def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
@@ -24,6 +28,7 @@ class Settings:
     currency: str
     cookie_secure: bool
     start_background_jobs: bool
+    bundled_image_dir: Path | None = None
 
     @property
     def database_path(self) -> Path:
@@ -49,4 +54,5 @@ def load_settings() -> Settings:
         currency=os.getenv("APP_CURRENCY", "SGD"),
         cookie_secure=_bool("COOKIE_SECURE"),
         start_background_jobs=_bool("START_BACKGROUND_JOBS"),
+        bundled_image_dir=BUNDLED_IMAGE_DIR if BUNDLED_IMAGE_DIR.is_dir() else None,
     )

@@ -17,6 +17,7 @@ When `TELEGRAM_WEBHOOK_SECRET` is configured, inbound commands use the authentic
 - Points: last recorded balance plus the configured stale interval (31 days by default). Dates are calculated in `APP_TIMEZONE`, including Singapore midnight timestamps. Updating the balance invalidates an older prompt. A stale reminder sends once for that recorded balance.
 - Reward expiry: confirmed amount/date, 30-day, 7-day and date-of-expiry thresholds. Only the latest missed threshold sends after downtime. Edited facts invalidate old prompts; resolved expiries stop sending. Global expiry settings and account reminder controls apply. See [reward semantics](REWARDS.md).
 - Account controls: balance-check intervals may override the global default. Reminder-disabled and archived accounts pause both balance checks and expiry alerts; restoration retains history and delivery dedupe.
+- Wording: messages name the fee, expiry or check date in `DD MMM YYYY` form. A fee message never presents its own send date as a deadline.
 - Snooze: persisted on the fee cycle. Web inputs require a future date. Archived cards pause fee delivery and can be restored with their history.
 
 ## Retries and observability

@@ -1,0 +1,49 @@
+{# Shared pieces of the route: icons, stations, the line itself and card faces. #}
+{% set icons = {
+  'check': '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  'dash': '<path d="M6 12h12"/>',
+  'clock': '<path d="M12 6.5V12l3.5 2.5"/>',
+  'alert': '<path d="M12 6v7M12 17.5v.01"/>',
+  'plus': '<path d="M12 5v14M5 12h14"/>',
+  'search': '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
+  'close': '<path d="m6 6 12 12M18 6 6 18"/>',
+  'moon': '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/>',
+  'sun': '<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/>',
+  'overview': '<path d="M7 3v18"/><circle cx="7" cy="8" r="3"/><circle cx="7" cy="17" r="3"/><path d="M14 8h7M14 17h5"/>',
+  'cards': '<rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M2.5 10h19"/>',
+  'fees': '<path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21Z"/><path d="M9 8h6M9 12h6"/>',
+  'points': '<path d="m12 3 2.7 5.6 6.1.8-4.5 4.3 1.1 6.1-5.4-3-5.4 3 1.1-6.1L3.200 9.400l6.100-.8Z"/>',
+  'telegram': '<path d="M21 4 2.500 11.500l6 2.300L18 7l-7 8 .5 5.500 3-3.800 4 2.800Z"/>'
+} %}
+{% macro icon(name, size=20) %}<svg class="icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icons[name]|safe }}</svg>{% endmacro %}
+
+{% macro station(state) %}<i class="dot dot-{{ state|replace('_', '-') }}" aria-hidden="true">{% if state == 'waived' %}{{ icon('check', 18) }}{% elif state == 'paid' %}{{ icon('dash', 18) }}{% elif state == 'waiver_requested' %}{{ icon('clock', 18) }}{% endif %}</i>{% endmacro %}
+
+{% macro face(card, size='', alt='') %}
+{% if card.image_filename %}<img class="face {{ size }}" src="/images/{{ card.image_filename|urlencode }}" alt="{{ alt }}"{% if size == 'face-small' %} loading="lazy"{% endif %}>
+{% else %}<span class="face plate {{ size }}"{% if alt %} role="img" aria-label="{{ alt }}"{% else %} aria-hidden="true"{% endif %}><span class="plate-bank">{{ card.bank }}</span><span class="plate-name">{{ card.name }}</span><i></i>{% if card.last4 %}<span class="plate-last">{{ card.last4 }}</span>{% endif %}</span>{% endif %}
+{% endmacro %}
+
+{% macro when(row) %}<span class="stop-day">{{ row.day }}{% if row.year %}<small>{{ row.year }}</small>{% endif %}</span>{% endmacro %}
+
+{# rows come from app.route.lay_line. The caller draws whatever a stop expands into. #}
+{% macro line(rows, label, selected=none, ends=false) %}
+<ol class="line" aria-label="{{ label }}">
+  {% for row in rows %}
+  {% if row.kind == 'here' %}
+  <li class="stop here {{ row.lines }}"><div class="stop-row"><i class="dot {{ 'dot-both' if 'r' in row.lines.split() and 'b' in row.lines.split() else 'dot-here' }}{{ ' on-blue' if 'r' not in row.lines.split() }}" aria-hidden="true"></i><span class="stop-text"><b>You are here</b><span>{{ today|long_day }} {{ today.year }}</span></span></div></li>
+  {% else %}
+  <li class="stop stop-{{ row.kind }} {{ row.lines }}{{ ' is-on' if selected and row.key == selected }}" id="{{ row.key }}">{{ caller(row) }}</li>
+  {% endif %}
+  {% endfor %}
+  {% if not ends and 'r' in rows[-1].lines.split() %}<li class="tail" aria-hidden="true"></li>{% endif %}
+</ol>
+{% endmacro %}
+
+{% macro movement(delta) -%}
+{% if delta is none %}First balance{% elif delta < 0 %}−{{ '{:,}'.format(-delta) }}{% elif delta > 0 %}+{{ '{:,}'.format(delta) }}{% else %}No change{% endif %}
+{%- endmacro %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token|default('') }}">{% endmacro %}
+
+{% macro notice(flash) %}{% if flash %}<div class="notice notice-{{ flash.kind|default('success') }}" role="{{ 'alert' if flash.kind|default('success') == 'error' else 'status' }}">{{ icon('alert' if flash.kind|default('success') == 'error' else 'check', 22) }}<span>{{ flash.message|default(flash) }}</span><button type="button" data-dismiss aria-label="Dismiss message">{{ icon('close', 18) }}</button></div>{% endif %}{% endmacro %}

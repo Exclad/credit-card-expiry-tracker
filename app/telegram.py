@@ -5,6 +5,8 @@ import hashlib
 from datetime import datetime
 from urllib import error, parse, request
 
+from .domain import display_date
+
 
 class TelegramError(RuntimeError):
     """Actionable error safe to store/display without request URLs or credentials."""
@@ -138,7 +140,7 @@ class BotHandler:
                 rows=conn.execute("SELECT f.id,c.bank,c.name,f.occurrence_date,f.status,f.charged_amount_cents,f.next_follow_up_on FROM fee_cycles f JOIN cards c ON c.id=f.card_id WHERE c.cancelled_on IS NULL AND f.status NOT IN ('waived','paid') ORDER BY f.occurrence_date LIMIT 10").fetchall()
             if not rows: self.client.send(chat_id,"No open fee cycles."); return True
             for r in rows:
-                body=f"{r['bank']} {r['name']}\nFee date: {r['occurrence_date']}\nStatus: {r['status'].replace('_',' ')}"
+                body=f"{r['bank']} {r['name']}\nFee date: {display_date(r['occurrence_date'])}\nStatus: {r['status'].replace('_',' ')}"
                 buttons=[[{"text":"Charged","callback_data":f"fee:{r['id']}:charged"},{"text":"Waiver requested","callback_data":f"fee:{r['id']}:waiver_requested"}],[{"text":"Waived","callback_data":f"fee:{r['id']}:waived"},{"text":"Paid","callback_data":f"fee:{r['id']}:paid"}]]
                 self.client.send(chat_id,body,{"inline_keyboard":buttons})
             return True

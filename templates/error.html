@@ -1,10 +1,6 @@
 {% extends "base.html" %}
-{% block title %}{{ status_code }}{% endblock %}
+{% block title %}{{ 'Page not found' if status_code == 404 else 'Something went wrong' }}{% endblock %}
 {% block content %}
-<section class="empty-state">
-  <p class="eyebrow">{{ status_code }}</p>
-  <h1>{{ 'Page not found' if status_code == 404 else 'Unable to complete this request' }}</h1>
-  <p>{{ message }}</p>
-  <a class="button button-primary" href="/">Back to overview</a>
-</section>
+<section class="side side-empty" aria-hidden="true"><ol class="line"><li class="stop here r r-start"><div class="stop-row"><i class="dot dot-here"></i><span class="stop-text"><b>You are here</b><span>{{ today|long_day }} {{ today.year }}</span></span></div></li><li class="tail"></li></ol></section>
+<section class="main"><div class="lead-text"><h1>{{ 'Page not found' if status_code == 404 else 'That didn’t go through' }}</h1><p class="note">{{ message }}</p><div class="acts"><a class="button button-main" href="/">Back to overview</a></div></div></section>
 {% endblock %}

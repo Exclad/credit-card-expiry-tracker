@@ -1,46 +1,59 @@
 {% extends "base.html" %}
+{% from "_parts.html" import icon, station, when, line, csrf, notice with context %}
 {% set values = form_values if form_values is not none else account %}
 {% set selected_cards = values.get('card_ids', linked_cards) %}
 {% block title %}{{ account.name }}{% endblock %}
+{% macro expiry_fields(values, example=false) %}
+<label class="field"><span>How many points</span><input name="amount" type="number" inputmode="numeric" min="1" max="9223372036854775807" step="1" required value="{{ values.amount }}"></label>
+<label class="field"><span>Expiry date</span><input name="expires_on" required autocomplete="off" value="{{ values.expires_on|date_display if values.expires_on else '' }}">{% if example %}<small>Use the date your programme shows, such as 31 Dec 2027.</small>{% endif %}</label>
+<label class="field"><span>Note, if you want one</span><textarea name="note" rows="2" maxlength="1000">{{ values.note }}</textarea></label>
+{% endmacro %}
 {% block content %}
-<a class="back-link" href="/points">← Points & rewards</a>
-<section class="page-hero ledger-hero"><div><p class="eyebrow">Reward account</p><h1>{{ account.name }}</h1><p class="hero-copy">{% if account.archived_on %}Archived {{ account.archived_on|date_display }} · history preserved{% else %}Manage card links, reminders and confirmed expiries.{% endif %}</p></div><strong class="account-current">{{ '{:,}'.format(account.balance) if account.balance is not none else 'No balance yet' }}<small>Last recorded balance</small></strong></section>
-<div class="account-workspace">
-  <section class="form-panel">
-    <h2>Account settings</h2>
-    {% if account.archived_on %}<p class="muted">Restore this account to edit settings, record balances and resume reminders.</p><form method="post" action="/points/accounts/{{ account.id }}/restore"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-primary">Restore account</button></form>
+<section class="main" aria-label="{{ account.name }}">
+  {{ notice(flash|default('')) }}
+  <p class="crumb"><a href="/points">All points</a></p>
+  <h1>{{ account.name }}</h1>
+  <p class="headline">{% if account.balance is not none %}{{ '{:,}'.format(account.balance) }} on <time class="js-local-datetime" datetime="{{ account.recorded_at }}">{{ account.recorded_at|date_display }}</time>{% else %}No balance recorded yet{% endif %}</p>
+  {% if account.archived_on %}
+  <p class="note">Archived {{ account.archived_on|date_display }}. Its history is kept, and its reminders are paused.</p>
+  <form class="acts" method="post" action="/points/accounts/{{ account.id }}/restore">{{ csrf() }}<button class="button button-main" type="submit">Restore account</button></form>
+  {% else %}
+  <div class="acts"><a class="button button-main" href="/points?account={{ account.name|urlencode }}#record-points">Update the balance</a></div>
+  <div class="split pair-gap">
+    <section><h2>Settings</h2>
+      <form class="stack" method="post" action="/points/accounts/{{ account.id }}">{{ csrf() }}
+        <label class="field"><span>Account name</span><input name="name" value="{{ values.name }}" maxlength="200" required>{% if account.name == 'UOB UNI$' %}<small>UNI$ has to keep this name, so imports and Telegram commands can find it.</small>{% endif %}</label>
+        <label class="field"><span>Who earns into it</span><select name="pool_type">{% if account.name != "UOB UNI$" %}<option value="generic"{% if values.pool_type == 'generic' %} selected{% endif %}>One card or programme</option>{% endif %}<option value="shared"{% if values.pool_type == 'shared' %} selected{% endif %}>Several cards share it</option></select></label>
+        <label class="field"><span>Remind me to check it every</span><div class="with-suffix"><input type="number" name="balance_check_days" inputmode="numeric" min="1" max="3650" step="1" value="{{ values.balance_check_days or '' }}" placeholder="{{ preferences.points_stale_days }}"><span>days</span></div><small>Leave it blank to use your usual {{ preferences.points_stale_days }} days.</small></label>
+        <label class="tick"><input type="checkbox" name="reminders_enabled"{% if values.reminders_enabled %} checked{% endif %}><span>Send reminders for this account<small>For balance checks and expiry dates, when those are on in Telegram.</small></span></label>
+        <fieldset><legend><h3>Cards that earn into it</h3></legend>{% for card in cards %}<label class="tick"><input type="checkbox" name="card_ids" value="{{ card.id }}"{% if card.id in selected_cards %} checked{% endif %}><span>{{ card|card_label }}{% if card.cancelled_on %}<small>Archived card</small>{% endif %}</span></label>{% else %}<p class="note">Add a card first, then link it here.</p>{% endfor %}</fieldset>
+        <button class="button button-main" type="submit">Save settings</button></form>
+    </section>
+    <section class="box"><h2>Add an expiry date</h2>
+      {% set add = expiry_values if not expiry_values.get('expiry_id') else {} %}
+      <form class="stack" method="post" action="/points/accounts/{{ account.id }}/expiries/save">{{ csrf() }}<input type="hidden" name="submission_key" value="{{ expiry_values.get('submission_key', submission_key) }}">{{ expiry_fields({'amount': add.get('amount', ''), 'expires_on': add.get('expires_on', ''), 'note': add.get('note', '')}, true) }}<button class="button" type="submit">Add to the line</button><small>Telegram reminds you 30 days before, 7 days before and on the day, when reminders are on.</small></form>
+    </section>
+  </div>
+  <section><h2>Not using it any more?</h2><p class="note">Archiving hides the account and pauses its reminders. Balances, links and expiry dates are kept, and you can bring it back.</p>
+    <form class="acts" method="post" action="/points/accounts/{{ account.id }}/archive">{{ csrf() }}<button class="button" type="submit">Archive account</button></form></section>
+  {% endif %}
+</section>
+<section class="side" id="expiries" aria-label="Expiry dates">
+  <div class="side-head"><h2>Expiry dates</h2><p class="note">These never change your balance. Record a new balance after you use points or they expire.</p>
+    {% if account.balance is not none and expiry_total > account.balance %}<div class="notice notice-error" role="alert">{{ icon('alert', 22) }}<span>The points waiting to expire add up to more than your last balance. Check the dates, or update the balance.</span></div>{% endif %}</div>
+  {% if rows %}
+  {% call(row) line(rows, 'Expiry dates', none, true) %}
+  {% set expiry = row.expiry %}
+  <div class="stop-row">{{ when(row) }}{{ station(row.state) }}<span class="stop-text"><b>{{ '{:,}'.format(expiry.amount) }}</b><span>{{ {'redeemed': 'You used them', 'expired': 'They expired', 'corrected': 'No longer applies'}[expiry.resolution] if expiry.resolution else ('Expiry passed, confirm what happened' if row.state == 'late' else 'Will expire') }}</span></span></div>
+  <div class="stop-extra">{% if expiry.note %}<p>{{ expiry.note }}</p>{% endif %}
+    {% if not account.archived_on %}{% if expiry.resolution %}
+    <form method="post" action="/points/accounts/{{ account.id }}/expiries/{{ expiry.id }}/resolve">{{ csrf() }}<input type="hidden" name="resolution" value="reopen"><button class="text-button" type="submit">Undo</button></form>
     {% else %}
-    <form class="stack-form" method="post" action="/points/accounts/{{ account.id }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label class="field"><span>Account name *</span><input name="name" value="{{ values.name }}" maxlength="200" required>{% if account.name == 'UOB UNI$' %}<small>UNI$ keeps this name for matching imports and bot commands.</small>{% endif %}</label>
-      <label class="field"><span>Account type</span><select name="pool_type">{% if account.name != "UOB UNI$" %}<option value="generic" {% if values.pool_type == 'generic' %}selected{% endif %}>Individual reward account</option>{% endif %}<option value="shared" {% if values.pool_type == 'shared' %}selected{% endif %}>Shared reward pool</option></select></label>
-      <label class="field"><span>Balance check interval (days)</span><input type="number" name="balance_check_days" min="1" max="3650" step="1" value="{{ values.balance_check_days or '' }}" placeholder="{{ preferences.points_stale_days }}"><small>Leave blank to follow the global {{ preferences.points_stale_days }}-day interval.</small></label>
-      <label class="account-check"><input type="checkbox" name="reminders_enabled" {% if values.reminders_enabled %}checked{% endif %}><span>Enable reminders for this account<small>Balance checks and expiry alerts also follow global Telegram settings.</small></span></label>
-      <fieldset class="account-links"><legend>Linked cards</legend><p class="muted">Links describe the account; they do not add balances together.</p>{% for card in cards %}<label class="account-check"><input type="checkbox" name="card_ids" value="{{ card.id }}" {% if card.id in selected_cards %}checked{% endif %}><span>{{ card.bank }} {{ card.name }}{% if card.cancelled_on %}<small>Archived card</small>{% endif %}</span></label>{% else %}<p class="muted">Add a card to create links.</p>{% endfor %}</fieldset>
-      <button class="button button-primary">Save account</button>
-    </form>
-    <div class="account-archive"><p class="muted">Archive accounts you no longer use. Balances, links and expiry history stay available.</p><form method="post" action="/points/accounts/{{ account.id }}/archive"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-quiet">Archive account</button></form></div>
-    {% endif %}
-  </section>
-  <section class="detail-panel" id="expiries">
-    <div class="panel-heading"><div><p class="eyebrow">Confirmed dates</p><h2>Reward expiries</h2></div></div>
-    <p class="muted">Enter amounts and dates from your rewards programme. These records never change your balance automatically. Record a fresh balance after redeeming or expiry.</p>
-    {% if account.balance is not none and expiry_total > account.balance %}<div class="flash flash-error" role="alert">Pending expiry amounts exceed the last recorded balance. Review the records or update your balance.</div>{% endif %}
-    <div class="expiry-list">{% for expiry in expiries %}
-      <article class="expiry-item">
-        <div class="expiry-item-heading"><strong>{{ '{:,}'.format(expiry.amount) }}</strong><span class="status-pill {{ 'status-waived' if expiry.resolution else ('status-overdue' if expiry.expires_on < today.isoformat() else 'status-warning') }}">{{ expiry.resolution|title if expiry.resolution else ('Past expiry · confirm outcome' if expiry.expires_on < today.isoformat() else 'Pending') }}</span></div>
-        <p>Expires {{ expiry.expires_on|date_display }}{% if expiry.resolved_on %} · Resolved {{ expiry.resolved_on|date_display }}{% endif %}</p>{% if expiry.note %}<p class="muted expiry-note">{{ expiry.note }}</p>{% endif %}
-        {% if not account.archived_on %}
-          {% if not expiry.resolution %}
-          <form class="expiry-resolution" method="post" action="/points/accounts/{{ account.id }}/expiries/{{ expiry.id }}/resolve"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><label class="field"><span class="sr-only">Outcome for expiry {{ expiry.id }}</span><select name="resolution" required><option value="" disabled selected>Choose outcome</option><option value="redeemed">Redeemed before expiry</option><option value="expired">Confirmed expired</option><option value="corrected">Record no longer applies</option></select></label><button class="button button-secondary button-small">Resolve expiry</button></form>
-          <details class="expiry-edit" {% if expiry_values.get('expiry_id') == expiry.id|string %}open{% endif %}><summary>Edit expiry</summary><form class="stack-form" method="post" action="/points/accounts/{{ account.id }}/expiries/save"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="expiry_id" value="{{ expiry.id }}">{% set edit = expiry_values if expiry_values.get('expiry_id') == expiry.id|string else expiry %}<label class="field"><span>Expiring amount *</span><input name="amount" type="number" min="1" max="9223372036854775807" step="1" required value="{{ edit.amount }}"></label><label class="field"><span>Expiry date *</span><input name="expires_on" required value="{{ edit.expires_on|date_display }}" placeholder="DD MMM YYYY"></label><label class="field"><span>Note</span><textarea name="note" maxlength="1000">{{ edit.note }}</textarea></label><button class="button button-secondary">Save expiry changes</button></form></details>
-          {% else %}<form method="post" action="/points/accounts/{{ account.id }}/expiries/{{ expiry.id }}/resolve"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="resolution" value="reopen"><button class="text-link" type="submit">Reopen expiry ↗</button></form>{% endif %}
-        {% endif %}
-      </article>
-    {% else %}<p class="muted">No confirmed expiries yet. Add separate records when different amounts expire on different dates.</p>{% endfor %}</div>
-    {% if not account.archived_on %}
-    <h3>Add a confirmed expiry</h3><form class="stack-form" method="post" action="/points/accounts/{{ account.id }}/expiries/save"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="submission_key" value="{{ expiry_values.get('submission_key', submission_key) }}">{% set add = expiry_values if not expiry_values.get('expiry_id') else {} %}<label class="field"><span>Expiring amount *</span><input name="amount" type="number" min="1" max="9223372036854775807" step="1" required value="{{ add.get('amount','') }}"></label><label class="field"><span>Expiry date *</span><input name="expires_on" required placeholder="DD MMM YYYY" value="{{ add.get('expires_on','') }}"><small>Use a confirmed date, such as 31 Dec 2026.</small></label><label class="field"><span>Note</span><textarea name="note" maxlength="1000" placeholder="Statement or programme reference">{{ add.get('note','') }}</textarea></label><button class="button button-primary">Add expiry</button><small class="muted">Telegram alerts: 30 days before, 7 days before and on the expiry date, when enabled.</small></form>
-    {% endif %}
-  </section>
-</div>
+    <form class="step-form" method="post" action="/points/accounts/{{ account.id }}/expiries/{{ expiry.id }}/resolve">{{ csrf() }}<label class="field"><span class="sr-only">What happened to these {{ '{:,}'.format(expiry.amount) }} points</span><select name="resolution" required><option value="" disabled selected>What happened?</option><option value="redeemed">I used them</option><option value="expired">They expired</option><option value="corrected">This no longer applies</option></select></label><button class="button" type="submit">Save</button></form>
+    {% set edit = expiry_values if expiry_values.get('expiry_id') == expiry.id|string else expiry %}
+    <details{% if expiry_values.get('expiry_id') == expiry.id|string %} open{% endif %}><summary>Edit</summary><form class="stack" method="post" action="/points/accounts/{{ account.id }}/expiries/save">{{ csrf() }}<input type="hidden" name="expiry_id" value="{{ expiry.id }}">{{ expiry_fields(edit) }}<button class="button" type="submit">Save changes</button></form></details>
+    {% endif %}{% endif %}</div>
+  {% endcall %}
+  {% else %}<p class="side-note">No expiry dates yet. If different amounts expire on different days, add each one.</p>{% endif %}
+</section>
 {% endblock %}

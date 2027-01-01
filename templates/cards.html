@@ -1,23 +1,36 @@
 {% extends "base.html" %}
-{% block title %}My cards{% endblock %}
+{% from "_parts.html" import icon, face, notice with context %}
+{% set archived = archived_view|default(false) %}
+{% block title %}{{ 'Archived cards' if archived else 'My cards' }}{% endblock %}
 {% block content %}
-<section class="page-hero compact-hero"><div><p class="eyebrow">Your portfolio</p><h1>{{ 'Archived cards' if archived_view|default(false) else 'My cards' }}</h1><p class="hero-copy">Keep every fee date, waiver conversation, and card detail in one place.</p></div><div class="hero-actions"><a class="button button-primary" href="/cards/new"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> Add a card</a>{% if archived_view|default(false) %}<a class="button button-quiet" href="/cards">Active cards</a>{% else %}<a class="button button-quiet" href="/cards?archived=1">Archived cards</a>{% endif %}</div></section>
-<section class="toolbar" aria-label="Filter cards"><form class="search-field" method="get" action="/cards"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"/></svg><input type="hidden" name="archived" value="1"{% if not archived_view|default(false) %} disabled{% endif %}><input type="search" name="q" value="{{ query|default('') }}" placeholder="Search bank or card name" aria-label="Search cards"><button type="submit">Search</button></form><div class="filter-pills"><a class="filter-pill {% if not selected_tag|default('') %}is-selected{% endif %}" href="/cards{% if archived_view|default(false) %}?archived=1{% endif %}">All <span>{{ total_cards|default(cards|default([]))|length }}</span></a>{% for tag in tags|default([]) %}<a class="filter-pill {% if selected_tag|default('') == tag.name|default(tag) %}is-selected{% endif %}" href="/cards?tag={{ tag.name|default(tag)|urlencode }}{% if archived_view|default(false) %}&archived=1{% endif %}">{{ tag.name|default(tag) }}</a>{% endfor %}</div></section>
-<div class="card-grid">
-  {% for card in cards|default([]) %}
-    <article class="card-tile">
-      <a class="card-art-wrap" href="/cards/{{ card.id }}">{% if card.image_filename %}<img class="card-art" src="/images/{{ card.image_filename }}" alt="{{ card.bank|default('') }} {{ card.name|default('card') }}" loading="lazy">{% else %}{% include '_card_art.html' %}{% endif %}<span class="card-art-overlay"><span>Open details <span aria-hidden="true"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></span></span></span></a>
-      <div class="card-tile-body">
-        <div class="card-tile-heading"><div><h2><span class="card-bank">{{ card.bank|default('Issuer') }}</span> {{ card.name|default('Untitled card') }}</h2></div>{% if not archived_view|default(false) %}<a class="round-link" href="/cards/{{ card.id }}/edit" aria-label="Edit {{ card.name|default('card') }}"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>{% endif %}</div>
-        <div class="card-tile-meta"><span>{{ ('•••• ' ~ card.last4) if card.last4 else 'No last four' }}</span><span class="meta-separator">·</span><span>{% if card.annual_fee_cents %}{{ settings.currency|default('SGD') }} {{ '%.2f'|format(card.annual_fee_cents / 100) }}{% else %}No annual fee{% endif %}</span></div>
-        {% if card.fee_anchor_date|default('') %}<div class="card-next-action"><span class="action-dot"></span><span>Fee anniversary</span><strong>{{ card.fee_anchor_date|date_display }}</strong></div>{% endif %}
-        <div class="tag-row">
-          {% if card.tags %}{% for tag in card.tags.split(', ') %}<span class="tag">{{ tag }}</span>{% endfor %}{% else %}<span class="tag tag-muted">No tags</span>{% endif %}
-        </div>
-      </div>
-    </article>
+<section class="side" aria-label="Find a card">
+  <div class="side-head">
+    <h1>{{ 'Archived cards' if archived else 'My cards' }}</h1>
+    <form class="search" method="get" action="/cards" role="search"><input type="hidden" name="archived" value="1"{% if not archived %} disabled{% endif %}><input type="search" name="q" value="{{ query|default('') }}" placeholder="Bank or card name" aria-label="Search cards"><button class="button" type="submit">Search</button></form>
+    <nav class="choices" aria-label="Filter by tag">
+      <a href="/cards{% if archived %}?archived=1{% endif %}"{% if not selected_tag and not query %} aria-current="true"{% endif %}>All <span>{{ total_cards|length }}</span></a>
+      {% for tag in tags %}<a href="/cards?tag={{ tag.name|urlencode }}{% if archived %}&archived=1{% endif %}"{% if selected_tag == tag.name %} aria-current="true"{% endif %}>{{ tag.name }}</a>{% endfor %}
+    </nav>
+    <p class="side-links">{% if archived %}<a href="/cards">Active cards</a>{% elif archived_count %}<a href="/cards?archived=1">Archived cards</a>{% endif %}{% if total_cards or archived_count %}<a href="/export/cards.csv">Download as a spreadsheet</a>{% endif %}</p>
+  </div>
+</section>
+<section class="main" aria-label="Cards">
+  {{ notice(flash|default('')) }}
+  {% if cards %}
+  <ul class="gallery">
+    {% for card in cards %}
+    <li><a class="card" href="/cards/{{ card.id }}">{{ face(card) }}<b>{{ card|card_label }}</b>
+      <span>{% if card.cancelled_on %}Archived {{ card.cancelled_on|date_display }}{% elif not card.annual_fee_cents %}No annual fee{% elif card.fee_anchor_date %}Next fee {{ card.fee_anchor_date|next_anniversary|date_display }}{% else %}No fee date yet{% endif %}</span></a>
+      <p>{% if card.annual_fee_cents %}{{ settings.currency }} {{ card.annual_fee_cents|cents_display }} a year{% endif %}{% if archived and card.fee_anchor_date %}, fee date {{ card.fee_anchor_date|date_display }}{% endif %}{% if card.last4 %}{{ ', ends' if card.annual_fee_cents else 'Ends' }} {{ card.last4 }}{% endif %}</p></li>
+    {% endfor %}
+  </ul>
   {% else %}
-    <div class="empty-state grid-empty"><span class="empty-icon">▣</span>{% if total_cards|default([])|length or query|default('') or selected_tag|default('') %}<h2>No cards match these filters</h2><p>Try a different search or tag.</p><a class="button button-primary" href="/cards{% if archived_view|default(false) %}?archived=1{% endif %}">Clear filters</a>{% elif archived_view|default(false) %}<h2>No archived cards</h2><p>Archived cards will appear here while their history stays preserved.</p>{% elif archived_count|default(0) %}<h2>No active cards</h2><p>Your archived history is still available.</p><a class="button button-primary" href="/cards?archived=1">View archived cards</a>{% else %}<h2>Your portfolio starts here</h2><p>Add a card to begin tracking annual fees and points with less mental overhead.</p><a class="button button-primary" href="/cards/new">Add your first card</a>{% endif %}</div>
-  {% endfor %}
-</div>
+  <div class="lead-text">
+    {% if total_cards or query or selected_tag %}<h1>No cards match these filters</h1><p class="note">Try another word, or look at all of them.</p><div class="acts"><a class="button button-main" href="/cards{% if archived %}?archived=1{% endif %}">Clear filters</a></div>
+    {% elif archived %}<h1>No archived cards</h1><p class="note">When you archive a card, it moves here with its history.</p><div class="acts"><a class="button" href="/cards">See active cards</a></div>
+    {% elif archived_count %}<h1>No active cards</h1><p class="note">Your archived cards and their history are still here.</p><div class="acts"><a class="button button-main" href="/cards?archived=1">View archived cards</a><a class="button" href="/cards/new">Add a card</a></div>
+    {% else %}<h1>No cards yet</h1><p class="note">Add a card with its annual fee, and it becomes the first stop on your line.</p><div class="acts"><a class="button button-main" href="/cards/new">Add your first card</a></div>{% endif %}
+  </div>
+  {% endif %}
+</section>
 {% endblock %}

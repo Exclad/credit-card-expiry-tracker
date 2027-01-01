@@ -1,87 +1,52 @@
 {% extends "base.html" %}
+{% from "_parts.html" import icon, station, when, line, csrf, notice with context %}
 {% block title %}Telegram{% endblock %}
+{% set ready = configured and worker_running and not worker.get('error') %}
+{% set problem = worker.get('error') or worker.get('poll_error') %}
 {% block content %}
-<section class="page-hero compact-hero telegram-hero">
-  <div><h1>Telegram</h1><p class="hero-copy">Review scheduled messages and adjust your reminders.</p></div>
-  <div class="connection-badge {% if configured and worker_running and not worker.get("error") %}is-ready{% else %}is-warning{% endif %}"><span></span>{% if configured and worker_running and not worker.get("error") %}Worker active{% elif configured %}Configured · {{ 'Worker waiting' if worker_enabled else 'Worker off' }}{% else %}Setup required{% endif %}</div>
+<section class="main" aria-label="Telegram">
+  {{ notice(flash|default('')) }}
+  <h1>Telegram</h1>
+  {% if ready %}<p class="headline">Worker active, reminders are sending</p><p class="note">Last checked <time class="js-local-datetime" datetime="{{ worker.last_run }}">{{ worker.last_run|date_display }}</time>.</p>
+  {% elif not configured %}<p class="headline">Setup required before anything can send</p><p class="note">Add {{ 'your chat ID' if token_configured else ('a bot token' if chat_count else 'a bot token and your chat ID') }} where you run Card Ledger{% if not worker_enabled %}, and set <code>START_BACKGROUND_JOBS=true</code>{% endif %}. Then restart it.</p>
+  {% elif not worker_enabled %}<p class="headline">Worker off, so reminders won’t send</p><p class="note">Set <code>START_BACKGROUND_JOBS=true</code> where you run Card Ledger, then restart it.</p>
+  {% else %}<p class="headline">Worker waiting, nothing is sending yet</p><p class="note">It hasn’t checked in recently. Give it a minute after a restart, then look at the container logs.</p>{% endif %}
+  {% if problem %}<div class="notice notice-error" role="alert">{{ icon('alert', 22) }}<span>{{ problem }}{% if worker.get('poll_error') and not worker.get('error') %} Scheduled reminders still send.{% endif %}</span></div>{% endif %}
+
+  <div class="split pair-gap">
+    <section><h2>What should it remind you about?</h2>
+      <form action="/telegram/settings" method="post">{{ csrf() }}
+        <fieldset class="setting"><label class="switch"><input type="checkbox" name="fee_lead_enabled"{% if preferences.fee_lead_enabled %} checked{% endif %}><span><strong>Annual fee reminders</strong><small>So you can ask for a waiver before the fee date.</small></span></label>
+          <div class="detail"><span id="lead-days">How long before the fee date</span>{% for day in [60,30,14,7] %}<label class="tick"><input type="checkbox" name="fee_lead_days" value="{{ day }}"{% if day in preferences.fee_lead_days %} checked{% endif %}><span>{{ day }} days</span></label>{% endfor %}</div></fieldset>
+        <fieldset class="setting"><label class="switch"><input type="checkbox" name="waiver_enabled"{% if preferences.waiver_enabled %} checked{% endif %}><span><strong>Waiver follow-ups</strong><small>Until you record whether they waived it.</small></span></label>
+          <label class="detail"><span>Every</span><select name="waiver_repeat_days">{% for day in [3,7,14,30] %}<option value="{{ day }}"{% if day == preferences.waiver_repeat_days %} selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label></fieldset>
+        <fieldset class="setting"><label class="switch"><input type="checkbox" name="points_enabled"{% if preferences.points_enabled %} checked{% endif %}><span><strong>Points balance checks</strong><small>Once for each balance you record.</small></span></label>
+          <label class="detail"><span>After</span><select name="points_stale_days">{% for day in [14,31,60,90] %}<option value="{{ day }}"{% if day == preferences.points_stale_days %} selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label></fieldset>
+        <fieldset class="setting"><label class="switch"><input type="checkbox" name="expiry_enabled"{% if preferences.expiry_enabled %} checked{% endif %}><span><strong>Points about to expire</strong><small>30 days before, 7 days before and on the day.</small></span></label></fieldset>
+        <div class="acts"><button class="button button-main" type="submit">Save reminders</button></div></form>
+    </section>
+    <section class="box"><h2>Your bot</h2>
+      <dl class="facts">
+        {% if connection.get('telegram.connection.bot_name') %}<div><dt>Name</dt><dd>@{{ connection.get('telegram.connection.bot_name') }}</dd></div>{% endif %}
+        <div><dt>Token</dt><dd>{{ 'Added' if token_configured else 'Missing' }}</dd></div><div><dt>Chats it can message</dt><dd>{{ chat_count }}</dd></div>
+        {% if webhook_enabled %}<div><dt>Receives messages by</dt><dd>Webhook</dd></div>{% endif %}
+        <div><dt>Sent</dt><dd>{{ summary['sent_count'] or 0 }}</dd></div><div><dt>Waiting to send</dt><dd>{{ summary['pending_count'] or 0 }}</dd></div>
+        {% if summary['failed_count'] %}<div><dt>Trying again</dt><dd>{{ summary['failed_count'] }}</dd></div>{% endif %}{% if summary['skipped_count'] %}<div><dt>No longer needed</dt><dd>{{ summary['skipped_count'] }}</dd></div>{% endif %}
+        {% if connection.get('telegram.connection.checked_at') %}<div><dt>Last test</dt><dd>{{ 'Failed' if connection.get('telegram.connection.status') == 'error' else 'Worked' }}, <time class="js-local-datetime" datetime="{{ connection.get('telegram.connection.checked_at') }}">{{ connection.get('telegram.connection.checked_at')|date_display }}</time></dd></div>{% endif %}
+      </dl>
+      {% if connection.get('telegram.connection.error') %}<p class="aside-line">{{ connection.get('telegram.connection.error') }}</p>{% endif %}
+      <form class="acts" action="/telegram/test" method="post">{{ csrf() }}<button class="button" type="submit"{% if not configured %} disabled{% endif %}>Send a test message</button></form>
+      <h3>What you can send it</h3><ul class="commands"><li><code>/fees</code> lists your open fees</li><li><code>/points</code> lists your points</li><li><code>/points NAME BALANCE</code> records a balance</li></ul>
+    </section>
+  </div>
 </section>
-
-<section class="telegram-status-grid">
-  <article class="telegram-status-card"><span class="metric-caption">Configuration</span><strong>{{ 'Configured' if configured else 'Not configured' }}</strong><p>{{ chat_count }} allowlisted chat{{ 's' if chat_count != 1 else '' }} · token {{ 'present' if token_configured else 'missing' }}</p></article>
-  <article class="telegram-status-card"><span class="metric-caption">Delivery worker</span><strong>{{ 'Running' if worker_running else ('Waiting' if worker_enabled and configured else 'Disabled') }}</strong><p>{% if worker_running %}Scheduler checked <time class="js-local-datetime" datetime="{{ worker.last_run }}">{{ worker.last_run|date_display }}</time>.{% elif worker_enabled and configured %}No recent scheduler heartbeat. Check container logs or refresh after the worker starts.{% else %}Set <span class="mono">START_BACKGROUND_JOBS=true</span> to send scheduled reminders.{% endif %}</p></article>
-  <article class="telegram-status-card"><span class="metric-caption">Delivery history</span><strong>{{ summary['sent_count'] or 0 }} sent</strong><p>{{ summary['pending_count'] or 0 }} pending · {{ summary['failed_count'] or 0 }} awaiting retry · {{ summary['skipped_count'] or 0 }} skipped</p></article>
-  <article class="telegram-status-card"><span class="metric-caption">Last delivery</span><strong>{% if summary['last_sent_at'] %}<time class="js-local-datetime" datetime="{{ summary['last_sent_at'] }}">{{ summary['last_sent_at']|date_display }}</time>{% else %}Not yet{% endif %}</strong><p>{% if connection.get('telegram.connection.checked_at') %}Connection checked <time class="js-local-datetime" datetime="{{ connection.get('telegram.connection.checked_at') }}">{{ connection.get('telegram.connection.checked_at')|date_display }}</time>{% else %}Run a connection check when setup is complete.{% endif %}</p></article>
+<section class="side" aria-label="Messages">
+  <div class="side-head"><h2>Messages</h2></div>
+  {% if rows %}
+  {% call(row) line(rows, 'Sent and scheduled messages') %}
+  {% set message = row.reminder %}
+  <div class="stop-row">{{ when(row) }}{{ station(row.state) }}<span class="stop-text">{% if message.sent_at %}<b>{{ message.entity_name or 'No longer available' }}</b><span>{{ {'fee_lead': 'Annual fee reminder sent', 'waiver_followup': 'Waiver follow-up sent', 'reward_expiry': 'Expiry reminder sent', 'points_stale': 'Balance check sent'}[message.kind] }}</span>{% else %}<span class="message">{{ message.message }}</span>{% if message.last_error %}<span class="due">Retry pending after {{ message.attempts }} attempt{{ 's' if message.attempts != 1 else '' }}: {{ message.last_error }}</span>{% endif %}{% endif %}</span></div>
+  {% endcall %}
+  {% else %}<p class="side-note">No messages yet. They appear here once a card has a fee date or you’ve recorded a balance.</p>{% endif %}
 </section>
-
-{% if worker.get('error') or worker.get('poll_error') %}<div class="flash flash-error" role="alert"><span class="flash-icon">!</span><span>{{ worker.get('error') or worker.get('poll_error') }}{% if worker.get('poll_error') and not worker.get('error') %} Scheduled reminders continue independently.{% endif %}</span></div>{% endif %}
-<div class="telegram-layout">
-  {% set labels = {'fee_lead':'Annual fee reminder', 'waiver_followup':'Waiver follow-up', 'reward_expiry':'Reward expiry', 'points_stale':'Points balance check'} %}
-  <section class="telegram-main">
-    <section class="detail-panel telegram-queue">
-      <div class="panel-heading"><div><h2>Upcoming notifications</h2></div><span class="status-pill">{{ summary['pending_count'] or 0 }} pending</span></div>
-      <div class="event-list" tabindex="0" role="region" aria-label="Scheduled messages">
-        {% for reminder in upcoming %}
-        <div class="event-row">
-          <span class="event-marker {{ 'event-paid' if reminder.last_error else '' }}"></span>
-          <div class="event-copy">
-            <strong>{{ reminder.scheduled_on|date_display }} · {{ labels[reminder.kind] }}</strong>
-            <p>{{ reminder.message }}</p>
-            {% if reminder.last_error %}<small>Attempt {{ reminder.attempts }} · {{ reminder.last_error }}
-            {% if reminder.next_attempt_at %} · Next retry <time class="js-local-datetime" datetime="{{ reminder.next_attempt_at }}">{{ reminder.next_attempt_at|date_display }}</time>{% endif %}</small>{% endif %}
-          </div>
-          <span class="event-amount">{{ 'Retry pending' if reminder.last_error else ('Scheduled' if worker_running else 'Queued') }}</span>
-        </div>
-        {% else %}
-        <p class="muted">No notifications queued. Check the worker, exact fee dates, recorded balances and confirmed expiries.</p>
-        {% endfor %}
-      </div>
-    </section>
-    <form action="/telegram/settings" method="post" class="form-panel telegram-settings">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="form-panel-heading"><div><h2>What should reach Telegram?</h2></div></div>
-
-      <fieldset class="notification-setting">
-        <legend><label class="toggle-row"><input type="checkbox" name="fee_lead_enabled" {% if preferences.fee_lead_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Annual fee reminders</strong><small>Get advance notice before an upcoming annual fee date.</small></span></label></legend>
-        <div class="choice-row"><span>Notify me</span>{% for day in [60,30,14,7] %}<label class="choice-chip"><input type="checkbox" name="fee_lead_days" value="{{ day }}" {% if day in preferences.fee_lead_days %}checked{% endif %}><span>{{ day }} days before</span></label>{% endfor %}</div>
-      </fieldset>
-
-      <fieldset class="notification-setting">
-        <legend><label class="toggle-row"><input type="checkbox" name="waiver_enabled" {% if preferences.waiver_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Waiver follow-ups</strong><small>Keep following up while a fee remains in waiver requested status.</small></span></label></legend>
-        <label class="field compact-field"><span>Repeat every</span><select name="waiver_repeat_days">{% for day in [3,7,14,30] %}<option value="{{ day }}" {% if day == preferences.waiver_repeat_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
-      </fieldset>
-
-      <fieldset class="notification-setting">
-        <legend><label class="toggle-row"><input type="checkbox" name="points_enabled" {% if preferences.points_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Points balance checks</strong><small>One alert per recorded balance. Record a new balance to start the next interval.</small></span></label></legend>
-        <label class="field compact-field"><span>Consider a balance stale after</span><select name="points_stale_days">{% for day in [14,31,60,90] %}<option value="{{ day }}" {% if day == preferences.points_stale_days %}selected{% endif %}>{{ day }} days</option>{% endfor %}</select></label>
-      </fieldset>
-
-      <fieldset class="notification-setting"><legend><label class="toggle-row"><input type="checkbox" name="expiry_enabled" {% if preferences.expiry_enabled %}checked{% endif %}><span class="setting-switch" aria-hidden="true"></span><span><strong>Reward expiry alerts</strong><small>Confirmed expiry amounts: 30 days before, 7 days before and on the date. Account reminder settings also apply.</small></span></label></legend></fieldset>
-      <div class="settings-submit"><button class="button button-primary" type="submit">Save notification settings</button><span>Changes apply to the next scheduling pass.</span></div>
-    </form>
-
-
-  </section>
-
-  <aside class="telegram-aside">
-    <section class="detail-panel connection-panel">
-      <div class="panel-heading"><div><h2>Bot health</h2></div><span class="connection-dot {% if connection.get('telegram.connection.status') == 'ok' %}is-ok{% elif connection.get('telegram.connection.status') == 'error' %}is-error{% endif %}"></span></div>
-      <dl class="key-value-list"><div><dt>Token</dt><dd>{{ 'Configured' if token_configured else 'Missing' }}</dd></div><div><dt>Chats</dt><dd>{{ chat_count }}</dd></div><div><dt>Polling worker</dt><dd>{{ 'Webhook mode' if webhook_enabled else ('Active' if worker_running else 'Not active') }}</dd></div><div><dt>Webhook secret</dt><dd>{{ 'Configured' if webhook_enabled else 'Not set' }}</dd></div>{% if connection.get('telegram.connection.bot_name') %}<div><dt>Bot</dt><dd>@{{ connection.get('telegram.connection.bot_name') }}</dd></div>{% endif %}</dl>
-      {% if connection.get('telegram.connection.error') %}<p class="connection-error">{{ connection.get('telegram.connection.error') }}</p>{% endif %}
-      <form action="/telegram/test" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button-secondary button-full" type="submit" {% if not configured %}disabled{% endif %}>Send test message</button></form>
-      <p class="micro-note">This verifies the bot token and sends one test message to every allowlisted chat. Secrets are never displayed here.</p>
-    </section>
-
-    <section class="detail-panel">
-      <h2>Recent reminders</h2>
-      {% for row in recent %}
-        <div class="receipt"><strong>{{ row.entity_name or 'Unavailable' }}</strong>
-          <span>{{ labels[row.kind] }}</span>
-          <time class="js-local-datetime" datetime="{{ row.sent_at }}">{{ row.sent_at|date_display }}</time>
-        </div>
-      {% else %}<p class="muted">No reminders sent yet. Connection tests appear separately.</p>{% endfor %}
-    </section>
-
-    <section class="aside-note"><strong>Bot commands already available</strong><p><span class="mono">/fees</span> shows open fee cycles. <span class="mono">/points</span> lists reward accounts. <span class="mono">/points NAME BALANCE</span> records a new balance.</p></section>
-  </aside>
-</div>
 {% endblock %}

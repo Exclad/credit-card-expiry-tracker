@@ -1,55 +1,63 @@
 {% extends "base.html" %}
-{% from "_reward_components.html" import movement, reward_card with context %}
+{% from "_parts.html" import icon, station, when, line, movement, csrf, notice with context %}
 {% set form_values = form_values|default({}) %}
 {% set selected_id = form_values.get('account_id', 'new' if form_values.get('account_name') or not accounts else '') %}
 {% block title %}Points{% endblock %}
+{% macro tone(delta) %}{{ 'loss' if delta is not none and delta < 0 else ('gain' if delta else '') }}{% endmacro %}
 {% block content %}
-<section class="page-hero ledger-hero"><div><p class="eyebrow">Rewards ledger</p><h1>Points & rewards</h1><p class="hero-copy">Track each balance. See every earning, redemption and adjustment.</p></div><a class="button button-primary" href="#record-points"><svg class="ui-icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> Record balance</a></section>
+<section class="main" aria-label="Points">
+  {{ notice(flash|default('')) }}
+  <h1>Points</h1>
+  {% if latest_entry %}<section class="latest-movement" aria-label="Latest change"><h2>{{ latest_entry.account_name }}</h2> <p>{% if latest_entry.delta is none %}was first recorded on{% elif latest_entry.delta == 0 %}was unchanged on{% else %}changed by <strong class="{{ tone(latest_entry.delta) }}">{{ movement(latest_entry.delta) }}</strong> on{% endif %} <time class="js-local-datetime" datetime="{{ latest_entry.recorded_at }}">{{ latest_entry.recorded_at|date_display }}</time></p></section>{% endif %}
 
-<section class="points-layout rewards-workspace"><div class="points-main">
-  {% if latest_entry %}
-  <section class="latest-movement" aria-label="Latest movement across all accounts">
-    <div><h2>{{ latest_entry.account_name }}</h2><p>Latest movement · <time class="js-local-datetime" datetime="{{ latest_entry.recorded_at }}">{{ latest_entry.recorded_at|date_display }}</time>{% if latest_entry.cause %} · {{ latest_entry.cause|title }}{% endif %}</p></div>
-    <div class="latest-movement-value"><strong class="{{ 'value-negative' if latest_entry.delta is not none and latest_entry.delta < 0 else ('value-positive' if latest_entry.delta else 'muted') }}">{{ movement(latest_entry.delta) }}</strong><span>Balance {{ '{:,}'.format(latest_entry.balance) }}</span></div>
+  {% if unresolved %}
+  <section class="box" id="import-review"><h2>Confirm imported balances</h2>
+    <p>{{ unresolved_points_count }} imported balance{{ 's' if unresolved_points_count != 1 else '' }} need{{ '' if unresolved_points_count != 1 else 's' }} a points pool. Only confirm one if it’s still right. Shared balances replace each other and are never added together.</p>
+    {% for candidate in unresolved %}
+    <form class="step-form" method="post" action="/points/imports/{{ candidate.id }}/resolve">{{ csrf() }}
+      <p><b>{{ '{:,}'.format(candidate.balance) }}</b> {{ candidate.account_hint }}<br><small>{{ candidate.bank or '' }} {{ candidate.card_name or '' }} {{ candidate.recorded_at|date_display if candidate.recorded_at else 'Date not known' }}</small></p>
+      <label class="field"><span>Points pool</span><input name="account_name" list="account-options" value="{{ candidate.account_hint }}" required maxlength="200"></label>
+      <button class="button" type="submit">Use as the balance</button></form>
+    {% endfor %}
+    <datalist id="account-options">{% for account in accounts %}<option value="{{ account.name }}">{% endfor %}</datalist>
   </section>
   {% endif %}
-  <div class="section-heading rewards-heading"><div><h2>Your reward accounts</h2><p>{{ accounts|length }} account{{ 's' if accounts|length != 1 else '' }}{% if stale_account_count %} · {{ stale_account_count }} need{{ '' if stale_account_count != 1 else 's' }} a balance check{% endif %}</p></div></div>
-  <div class="reward-grid">{% for account in accounts %}{{ reward_card(account) }}{% else %}<div class="empty-state ledger-empty"><span class="empty-icon">✣</span><h2>No points accounts yet</h2><p>Add any points or miles account and record its current balance.</p></div>{% endfor %}</div>
-  {% if accounts %}<p class="reward-policy">{% if preferences.points_enabled %}Reminder after {{ preferences.points_stale_days }} days without a balance update by default. Account settings can override this interval.{% else %}Points reminders are off.{% endif %} <a class="text-link" href="/telegram">Notification settings</a></p>{% endif %}
-{% if archived_accounts %}<details class="archived-rewards"><summary>Archived accounts ({{ archived_accounts|length }})</summary>{% for account in archived_accounts %}<a class="archived-reward" href="/points/accounts/{{ account.id }}"><strong>{{ account.name }}</strong><span>{{ '{:,}'.format(account.balance) if account.balance is not none else 'No balance' }} &middot; View / restore &rarr;</span></a>{% endfor %}</details>{% endif %}
-</div>
-  <aside class="points-aside" id="record-points">
-    <section class="form-panel points-form-panel">
-      <div class="form-panel-heading"><div><h2>Record a balance</h2></div></div>
-      <form class="stack-form" method="post" action="/points">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="submission_key" value="{{ form_values.get('submission_key', submission_key) }}">
-        <label class="field"><span>Account or reward pool <b>*</b></span><select name="account_id" data-account-picker required><option value="" disabled {% if not selected_id %}selected{% endif %}>Choose an account</option>{% for account in accounts %}<option value="{{ account.id }}" data-account-name="{{ account.name }}" {% if selected_id == account.id|string %}selected{% endif %}>{{ account.name }}</option>{% endfor %}<option value="new" {% if selected_id == 'new' %}selected{% endif %}>＋ Add a new account</option></select></label>
-        <label class="field" data-new-account><span>New account name <b>*</b></span><input name="account_name" maxlength="200" value="{{ form_values.get('account_name', '') }}" placeholder="e.g. Citi Rewards Points"><small>For a new account only. Keep shared rewards in one account.</small></label>
-        <label class="field"><span>Current balance <b>*</b></span><input name="balance" value="{{ form_values.get('balance', '') }}" required inputmode="numeric" type="number" min="0" max="9223372036854775807" step="1" placeholder="0"><small>Enter the balance shown by your bank or rewards programme.</small></label>
-        <label class="field"><span>What changed?</span><select name="cause"><option value="">Select a cause</option>{% for cause in ['earning','redemption','expiry','adjustment','unexplained'] %}<option value="{{ cause }}" {% if form_values.get('cause') == cause %}selected{% endif %}>{{ cause|title }}</option>{% endfor %}</select></label>
-        <label class="field"><span>Note</span><textarea name="note" rows="2" placeholder="Optional details for your records">{{ form_values.get('note', '') }}</textarea></label>
-        <button class="button button-primary button-wide" type="submit">Save balance</button>
-      </form>
-    </section>
-    {% if unresolved_points_count %}<div class="aside-note"><span class="note-kicker">Import check</span><p>{{ unresolved_points_count }} imported balance{{ 's' if unresolved_points_count != 1 else '' }} need{{ '' if unresolved_points_count != 1 else 's' }} a points pool before contributing to a balance.</p><a class="text-link" href="#import-review">Review imported balances</a></div>{% endif %}
-  </aside>
-</section>
 
-<datalist id="account-options">{% for account in accounts %}<option value="{{ account.name }}">{% endfor %}</datalist>
-{% if unresolved|default([]) %}
-<section class="section-block" id="import-review">
-  <div class="section-heading"><div><p class="eyebrow">Import review</p><h2>Confirm imported balances</h2></div></div>
-  <p class="muted">Choose the pool for each balance. Only confirm a value if it is still current. Shared balances replace each other; they are never added together. The original import is preserved.</p>
-  <div class="import-review-list">{% for candidate in unresolved %}
-    <form class="detail-panel import-review-row" method="post" action="/points/imports/{{ candidate.id }}/resolve">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div><strong>{{ candidate.bank or '' }} {{ candidate.card_name or candidate.account_hint }}</strong><p>{{ '{:,}'.format(candidate.balance) }} · {{ candidate.account_hint }}</p><small class="muted">{{ candidate.recorded_at|date_display if candidate.recorded_at else 'Original date unknown' }}</small></div>
-      <label class="field"><span>Reward pool</span><input name="account_name" list="account-options" value="{{ candidate.account_hint }}" required maxlength="200"></label>
-      <button class="button button-secondary" type="submit">Record as current balance</button>
-    </form>
-  {% endfor %}</div>
+  <div class="split pair-gap">
+    <section class="accounts" aria-label="Your accounts">
+      {% for account in accounts %}
+      <article><h3>{{ account.name }}</h3><p class="amount">{{ '{:,}'.format(account.balance) if account.balance is not none else 'No balance' }}</p>
+        <p>{% if account.is_stale %}<span class="due">{{ 'Balance check due' if account.recorded_at else 'No balance recorded' }}</span>{% elif preferences.points_enabled and account.reminders_enabled and account.check_due_on %}Check again {{ account.check_due_on|date_display }}{% else %}Reminders off{% endif %}{% if account.linked_card_count %}, earned on {{ account.linked_card_count }} card{{ 's' if account.linked_card_count != 1 else '' }}{% endif %}</p>
+        <p class="change">{% if account.recorded_at %}<span class="{{ tone(account.delta) }}">{{ movement(account.delta) }}</span>, <time class="js-local-datetime" datetime="{{ account.recorded_at }}">{{ account.recorded_at|date_display }}</time>{% endif %}</p>
+        <p class="links"><a href="/points?account={{ account.name|urlencode }}#record-points" data-account-select="{{ account.name }}" aria-label="Update {{ account.name }}">Update</a><a href="/points/accounts/{{ account.id }}" aria-label="Manage {{ account.name }}">Manage</a></p></article>
+      {% else %}<h2>No points accounts yet</h2><p class="note">Record the balance your bank shows, and you can keep track of what you earn, use and lose to expiry.</p>{% endfor %}
+      {% if accounts %}<p>{% if preferences.points_enabled %}Reminder after {{ preferences.points_stale_days }} days without an update, unless an account has its own setting.{% else %}Balance reminders are switched off.{% endif %} <a href="/telegram">Change reminders</a></p>{% endif %}
+      {% if archived_accounts %}<details><summary>Archived accounts ({{ archived_accounts|length }})</summary><dl class="facts">{% for account in archived_accounts %}<div><dt><a href="/points/accounts/{{ account.id }}">{{ account.name }}</a></dt><dd>{{ '{:,}'.format(account.balance) if account.balance is not none else 'No balance' }}</dd></div>{% endfor %}</dl></details>{% endif %}
+    </section>
+    <section class="box" id="record-points"><h2>Record a balance</h2>
+      <form class="stack" method="post" action="/points">{{ csrf() }}<input type="hidden" name="submission_key" value="{{ form_values.get('submission_key', submission_key) }}">
+        <label class="field"><span>Account</span><select name="account_id" data-account-picker required><option value="" disabled{% if not selected_id %} selected{% endif %}>Choose an account</option>{% for account in accounts %}<option value="{{ account.id }}" data-account-name="{{ account.name }}" {% if selected_id == account.id|string %}selected{% endif %}>{{ account.name }}</option>{% endfor %}<option value="new" {% if selected_id == 'new' %}selected{% endif %}>Add a new account</option></select></label>
+        <label class="field" data-new-account><span>New account name</span><input name="account_name" maxlength="200" value="{{ form_values.get('account_name', '') }}" placeholder="Such as Citi Miles"><small>If several cards earn into one balance, keep them in one account.</small></label>
+        <label class="field"><span>Balance now</span><input name="balance" value="{{ form_values.get('balance', '') }}" required inputmode="numeric" type="number" min="0" max="9223372036854775807" step="1"><small>The number your bank or programme shows.</small></label>
+        <label class="field"><span>What changed it?</span><select name="cause"><option value="">Not sure, or nothing</option>{% for cause, label in [('earning', 'I earned some'), ('redemption', 'I used some'), ('expiry', 'Some expired'), ('adjustment', 'A correction'), ('unexplained', 'I can’t explain it')] %}<option value="{{ cause }}"{% if form_values.get('cause') == cause %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label class="field"><span>Note, if you want one</span><textarea name="note" rows="2">{{ form_values.get('note', '') }}</textarea></label>
+        <button class="button button-main" type="submit">Save balance</button></form>
+    </section>
+  </div>
+
+  {% if history %}
+  <section aria-labelledby="past-balances"><h2 id="past-balances">Past balances</h2><div class="table" tabindex="0" role="region" aria-labelledby="past-balances"><table><thead><tr><th>Account</th><th>Recorded</th><th class="num">Balance</th><th class="num">Change</th><th>Why</th></tr></thead><tbody>
+    {% for entry in history %}<tr><td><b>{{ entry.account_name }}</b>{% if entry.archived_on %}<small>Archived account</small>{% endif %}{% if entry.note %}<small>{{ entry.note }}</small>{% endif %}{% if entry.source == 'legacy' %}<small>Imported</small>{% endif %}</td><td><time class="js-local-datetime" datetime="{{ entry.recorded_at }}">{{ entry.recorded_at|date_display }}</time></td><td class="num">{{ '{:,}'.format(entry.balance) }}</td><td class="num {{ tone(entry.delta) }}">{{ movement(entry.delta) }}</td><td>{{ {'earning': 'Earned', 'redemption': 'Used', 'expiry': 'Expired', 'adjustment': 'Correction', 'unexplained': 'Unexplained'}.get(entry.cause, '') }}</td></tr>{% endfor %}
+  </tbody></table></div></section>
+  {% endif %}
 </section>
-{% endif %}
-{% if expiries %}<section class="section-block"><div class="section-heading"><div><h2>Upcoming reward expiries</h2><p class="muted">Confirmed amounts stay separate from your balance.</p></div></div><div class="expiry-overview">{% for expiry in expiries %}<a href="/points/accounts/{{ expiry.account_id }}#expiries"><strong>{{ expiry.account_name }}</strong><span>{{ '{:,}'.format(expiry.amount) }} expire {{ expiry.expires_on|date_display }}</span>{% if expiry.expires_on < today.isoformat() %}<small class="value-negative">Past expiry &middot; Confirm outcome</small>{% endif %}</a>{% endfor %}</div></section>{% endif %}
-<section class="section-block points-history"><div class="section-heading"><div><h2>Balance history</h2><p class="muted">Recent updates across every reward account.</p></div></div><div class="history-table-wrap"><table class="history-table"><thead><tr><th>Account</th><th>Recorded</th><th>Balance</th><th>Change</th><th>Reason</th></tr></thead><tbody>{% for entry in history %}<tr class="{% if entry.delta is not none and entry.delta < 0 %}history-decrease{% endif %}"><td><strong>{{ entry.account_name }}</strong>{% if entry.archived_on %}<small>Archived account</small>{% endif %}{% if entry.note %}<small>{{ entry.note }}</small>{% endif %}{% if entry.source == 'legacy' %}<small class="provenance">Legacy import</small>{% endif %}</td><td><time class="js-local-datetime" datetime="{{ entry.recorded_at }}">{{ entry.recorded_at|date_display }}</time></td><td>{{ '{:,}'.format(entry.balance) }}</td><td class="{% if entry.delta is not none and entry.delta < 0 %}value-negative{% elif entry.delta is not none and entry.delta > 0 %}value-positive{% endif %}">{{ movement(entry.delta) }}</td><td><span class="classification classification-{{ entry.classification }}">{{ (entry.cause or entry.classification)|title }}</span></td></tr>{% else %}<tr><td colspan="5" class="table-empty">No history yet.</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="side" aria-label="Coming up for your points">
+  <div class="side-head"><h2>Coming up for your points</h2></div>
+  {% if rows %}
+  {% call(row) line(rows, 'Expiries and balance checks') %}
+  <a class="stop-row" href="{{ row.href }}"{% if row.account_name %} data-account-select="{{ row.account_name }}"{% endif %}>{{ when(row) }}{{ station(row.state) }}<span class="stop-text"><b>{{ row.title }}</b><span>{{ row.sub }}</span></span></a>
+  {% endcall %}
+  {% else %}<p class="side-note">Expiry dates and balance checks will appear here once you’ve recorded a balance.</p>{% endif %}
+  {% if accounts and not expiries %}<p class="side-note">Do any of your points expire? Choose Manage on an account to add the date.</p>{% endif %}
+</section>
 {% endblock %}

@@ -37,6 +37,10 @@ jobs:
           set -Eeuo pipefail
           cp .env.example .env
           mkdir -p legacy-import
+          # Bake refuses the build's host network without an interactive grant.
+          # Runners reach PyPI without it, so only CI overrides that setting.
+          printf 'services:\n  tracker:\n    build:\n      network: default\n' > /tmp/compose.ci.yaml
+          export COMPOSE_FILE="$PWD/compose.yaml:/tmp/compose.ci.yaml"
           cleanup() {
             status=$?
             if [ "$status" -ne 0 ]; then
@@ -65,7 +69,7 @@ jobs:
           done
 
           curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-cards.html
-          grep -q 'Your portfolio starts here' /tmp/card-ledger-cards.html
+          grep -q 'No cards yet' /tmp/card-ledger-cards.html
           curl --fail --silent --show-error http://127.0.0.1:12012/points > /tmp/card-ledger-points.html
           grep -q 'No points accounts yet' /tmp/card-ledger-points.html
           grep -q 'Switch to light theme' /tmp/card-ledger-dashboard.html
@@ -92,7 +96,7 @@ jobs:
             --data-urlencode 'account_name=CI Rewards' --data-urlencode 'balance=1000')
           test "$reward_status" = 303
           curl --fail --silent --show-error http://127.0.0.1:12012/points/accounts/1 > /tmp/card-ledger-account.html
-          grep -q 'Account settings' /tmp/card-ledger-account.html
+          grep -q 'Add an expiry date' /tmp/card-ledger-account.html
           expiry_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --cookie "$cookie_jar" --request POST http://127.0.0.1:12012/points/accounts/1/expiries/save \
             --data-urlencode "csrf_token=$csrf_token" --data-urlencode 'amount=100' \
@@ -100,7 +104,7 @@ jobs:
             --data-urlencode 'submission_key=0123456789abcdef0123456789abcdef')
           test "$expiry_status" = 303
           curl --fail --silent --show-error http://127.0.0.1:12012/fees > /tmp/card-ledger-fees.html
-          grep -q 'Fee outcomes' /tmp/card-ledger-fees.html
+          grep -q 'What your cards cost in a full year' /tmp/card-ledger-fees.html
 
           docker compose restart tracker
           for attempt in $(seq 1 30); do

@@ -1,66 +1,56 @@
 ---
 name: Card Ledger
-description: A private banking ledger for cards, annual fees and rewards.
+description: Annual fees and rewards as stops on a line, in the order they arrive.
 colors:
-  paper: "#101113"
-  card: "#191a1d"
-  ink: "#f6f3e9"
-  copper: "#e8c89a"
-  copper-dark: "#f2d4a6"
-  surface-strong: "#101113"
-  light-paper: "#f7f7f5"
-  light-card: "#ffffff"
-  light-link: "#79511d"
+  surface: "#ffffff"
+  pale: "#e1ecf1"
+  ink: "#14273a"
+  mute: "#47596a"
+  red: "#d2311f"
+  blue: "#0b63b5"
+  green: "#12724a"
+  dark-surface: "#0e1c29"
+  dark-pale: "#1a3042"
+  dark-ink: "#eef5f9"
+  dark-red: "#ff5f4a"
+  dark-blue: "#4ba6ff"
 typography:
   display:
-    fontFamily: '"Tenor Sans", sans-serif'
-    fontSize: "clamp(36px, 4vw, 54px)"
-    fontWeight: 400
-    lineHeight: 1.05
+    fontFamily: 'Overpass, system-ui, sans-serif'
+    fontSize: "3.125rem"
+    fontWeight: 800
+    lineHeight: 1.04
     letterSpacing: "-.035em"
-  section:
-    fontFamily: '"Public Sans", sans-serif'
-    fontSize: "22px"
-    fontWeight: 560
-    lineHeight: 1.24
-    letterSpacing: "-.025em"
   body:
-    fontFamily: '"Public Sans", Aptos, Inter, ui-sans-serif, system-ui, sans-serif'
-    fontSize: "16px"
+    fontFamily: 'Overpass, system-ui, sans-serif'
+    fontSize: "1rem"
     fontWeight: 400
-    lineHeight: 1.55
-rounded:
-  radius-small: "8px"
-  radius: "14px"
+    lineHeight: 1.45
 spacing:
-  portfolio-gap: "clamp(36px, 5vw, 84px)"
+  side: "33.75rem"
+  track: ".625rem"
+  row: "4.375rem"
 components:
-  button-primary:
-    backgroundColor: "{colors.copper}"
-    textColor: "{colors.surface-strong}"
-    rounded: "100px"
-    padding: "0 21px"
-  button-quiet:
-    rounded: "100px"
-    padding: "0 21px"
-  field:
-    rounded: "9px"
-    padding: "11px 12px"
-  navigation:
-    padding: "0 15px"
-  status:
-    rounded: "99px"
-    padding: "0 9px"
-  engraving:
-    rounded: "16px"
+  button:
+    rounded: "1.5625rem"
+    padding: ".1875rem 1.25rem 0"
+  box:
+    rounded: "1.25rem"
+    padding: "1.5rem 1.625rem 1.75rem"
 ---
 
 # Card Ledger
 
-The annual fee calendar and wallet share the first row. Use graphite or soft white surfaces, gold for the selected month and main action, and sage for waived amounts. Show monetary values with aligned digits and explicit currency.
+The app is a transit line. Fees travel on the red line and rewards on the blue one. Time runs down the line: past stops sit above "You are here", future stops below it.
 
-Page titles use Tenor Sans. Public Sans carries controls, numeric values and section headings. Both families ship locally with their licenses.
+The lines only ever mean time. Do not use a red or blue track as decoration. The two places it appears outside the line are the year line on Fees, which is also time, and the plain card drawn for a card without a picture.
 
-The wallet shows one card at a time. Use supplied art first, falling back to an engraved design with the issuer, card name and recorded last four digits. Keep the caption outside the artwork. Preserve native scrolling, keyboard links, previous and next controls and reduced motion.
+The pale panel on the left holds the line. The white panel on the right holds the chosen thing. My cards and the card form use the left panel for search and for a live preview.
 
-Stack the wallet below the calendar at 900px. At 540px and below, group months in two rows with a shared scale. Each selection reveals the amount and included cards. List fees missing an exact date separately. Annual cost and year-specific outcomes use different scopes.
+A stop's shape carries its state, never colour alone: ring for open, filled centre for overdue, clock for waiting on the bank, tick for waived, bar for paid. A gap of more than 45 days stretches the line.
+
+Overpass, a typeface drawn from road signs, sets everything. Digits are tabular. Monospace is for commands and setting names.
+
+Write the way the cardholder would say it: "They waived it", "I paid it", "Still waiting". Use sentence case, full dates in headlines and short dates on the line.
+
+On phones and small tablets there is one column. The chosen stop opens where it stands on the line, and navigation moves to the bottom of the screen.

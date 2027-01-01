@@ -1,8 +1,10 @@
 import re
+import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -25,7 +27,7 @@ def test_cards_page_renders_empty_portfolio(tmp_path):
     with TestClient(create_app(settings)) as client:
         response=client.get("/cards")
         assert response.status_code == 200
-        assert "Your portfolio starts here" in response.text
+        assert "No cards yet" in response.text
         assert "Add your first card" in response.text
         assert '<html lang="en" data-theme="dark" data-timezone="Asia/Singapore">' in response.text
         assert "Switch to light theme" in response.text
@@ -54,7 +56,7 @@ def test_points_page_reports_unresolved_imports_and_card_detail_has_fee_actions(
         created=client.post("/cards",data={"csrf_token":token,"bank":"UOB","name":"One","annual_fee":"1","fee_anchor_date":"2026-10-01"},follow_redirects=False)
         detail=client.get(created.headers["location"])
         assert detail.status_code == 200
-        assert "Mark charged" in detail.text
+        assert "It’s been charged" in detail.text
         assert "No points accounts yet" in client.get("/points").text
         with app.state.db.connect() as conn:
             conn.execute("INSERT INTO unresolved_points_imports(source_key,account_hint,balance,provenance) VALUES(?,?,?,?)",("legacy:1","UNI$",100,"{}"))
@@ -99,6 +101,28 @@ def test_backup_downloads_use_isolated_snapshots_and_clean_up(tmp_path):
         assert client.get("/backup/tracker.db").status_code == 200
     assert len(destinations) == 2 and destinations[0] != destinations[1]
     assert not any(destination.exists() for destination in destinations)
+
+
+def test_backup_closes_the_copy_it_writes(db, tmp_path, monkeypatch):
+    """An open copy cannot be deleted on Windows, so each download would leave one behind."""
+    opened, connect = [], sqlite3.connect
+    def remember(*args, **kwargs):
+        opened.append(connect(*args, **kwargs))
+        return opened[-1]
+    monkeypatch.setattr(sqlite3, "connect", remember)
+    db.backup(tmp_path/"copy.db")
+    assert len(opened) == 2
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            connection.execute("SELECT 1")
+
+
+def test_dark_is_the_default_theme_until_someone_chooses(tmp_path):
+    settings=Settings(tmp_path,tmp_path/"images",None,None,None,frozenset(),None,"http://test",ZoneInfo("Asia/Singapore"),"SGD",False,False)
+    with TestClient(create_app(settings)) as client:
+        html = client.get("/").text
+    assert '<html lang="en" data-theme="dark"' in html
+    assert "localStorage.getItem('card-ledger-theme') || 'dark'" in html
 
 
 def test_card_form_uses_available_art_and_has_no_broken_default(tmp_path):

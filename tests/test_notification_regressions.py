@@ -288,3 +288,19 @@ def test_queue_collapses_missed_leads_and_hides_resolved_cycles(tracker):
     assert [r['scheduled_on'] for r in tracker.notification_queue(prefs)] == [(today + timedelta(days=2)).isoformat()]
     tracker.transition_fee(cycle['id'], 'waived', today)
     assert tracker.notification_queue(prefs) == []
+
+
+def test_messages_name_the_fee_date_instead_of_the_reminder_date(tracker):
+    tracker.save_card({'bank': 'UOB', 'name': 'PRVI', 'annual_fee': '100', 'fee_anchor_date': '2026-09-20'})
+    today = date(2026, 9, 13)
+    tracker.schedule_reminders(today)
+    sent = []
+    assert tracker.deliver_due(today, sent.append) == 1
+    assert sent == ['UOB PRVI: annual fee date is 20 Sept 2026. Review the fee or request a waiver.']
+
+    cycle = tracker.get_card(tracker.list_cards()[0]['id'])['cycles'][0]
+    tracker.transition_fee(cycle['id'], 'waiver_requested', today)
+    follow_up = today + timedelta(days=7)
+    tracker.schedule_reminders(follow_up)
+    assert tracker.deliver_due(follow_up, sent.append) == 1
+    assert sent[-1] == 'UOB PRVI: follow up on your waiver request (fee date 20 Sept 2026)'

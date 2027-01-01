@@ -1,192 +1,165 @@
 (() => {
   const root = document.documentElement;
+  const all = (selector, from = document) => Array.from(from.querySelectorAll(selector));
+
+  // Theme
   const themeToggle = document.querySelector('[data-theme-toggle]');
-  const themeLabel = themeToggle?.querySelector('[data-theme-label]');
   const themeColor = document.querySelector('[data-theme-color]');
   const setTheme = (theme, persist = true) => {
     const isDark = theme !== 'light';
     root.dataset.theme = isDark ? 'dark' : 'light';
-    root.style.colorScheme = isDark ? 'dark' : 'light';
-    if (themeToggle) {
-      themeToggle.setAttribute('aria-checked', String(isDark));
-      themeToggle.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
-    }
-    if (themeLabel) themeLabel.textContent = isDark ? 'Dark theme' : 'Light theme';
-    if (themeColor) themeColor.content = isDark ? '#101113' : '#f7f7f5';
-    if (persist) {
-      try { localStorage.setItem('card-ledger-theme', isDark ? 'dark' : 'light'); } catch (_) {}
-    }
+    themeToggle?.setAttribute('aria-checked', String(isDark));
+    themeToggle?.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+    if (themeColor) themeColor.content = isDark ? '#1a3042' : '#e1ecf1';
+    if (persist) { try { localStorage.setItem('card-ledger-theme', root.dataset.theme); } catch (_) {} }
   };
   setTheme(root.dataset.theme || 'dark', false);
   themeToggle?.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'));
 
-  const wallet = document.querySelector('#wallet-list');
-  if (wallet) {
-    const controls = document.querySelector('.wallet-controls');
-    const [previous, next] = controls.querySelectorAll('button');
-    const indexLabel = document.querySelector('.wallet-index');
-    const sync = () => {
-      const index = Math.round(wallet.scrollLeft / wallet.clientWidth);
-      controls.hidden = wallet.children.length < 2;
-      previous.disabled = index === 0;
-      next.disabled = index >= wallet.children.length - 1;
-      const label = controls.hidden ? '' : (index + 1) + ' / ' + wallet.children.length;
-      if (indexLabel.textContent !== label) indexLabel.textContent = label;
-    };
-    [previous, next].forEach((button, index) => {
-      button.addEventListener('click', () => {
-        wallet.scrollBy({ left: wallet.clientWidth * (index ? 1 : -1) });
+  // Overview: choosing a stop shows it beside the line, or opens it in place on a phone.
+  const stage = document.querySelector('.stage');
+  const stops = all('[data-stop]');
+  if (stage && stops.length) {
+    const narrow = window.matchMedia('(max-width: 999px)');
+    const panelFor = (stop) => document.getElementById(`panel-${stop.dataset.stop}`);
+    const show = (chosen, scroll = false) => {
+      stops.forEach((stop) => {
+        const on = stop === chosen;
+        const panel = panelFor(stop);
+        stop.closest('.stop').classList.toggle('is-on', on);
+        if (on) stop.setAttribute('aria-current', 'true'); else stop.removeAttribute('aria-current');
+        if (!panel) return;
+        const home = narrow.matches ? stop.nextElementSibling : stage;
+        if (panel.parentElement !== home) home.append(panel);
+        panel.hidden = !on;
       });
-    });
-    wallet.addEventListener('scroll', sync, { passive: true });
-    new ResizeObserver(sync).observe(wallet);
-    sync();
+      if (!chosen) return;
+      const top = chosen.getBoundingClientRect().top;
+      if (scroll && narrow.matches && (top < 0 || top > window.innerHeight * .6)) chosen.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    };
+    const current = () => stops.find((stop) => stop.hasAttribute('aria-current'));
+    stops.forEach((stop) => stop.addEventListener('click', (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const closing = narrow.matches && stop === current();
+      show(closing ? null : stop, true);
+      history.replaceState(null, '', closing ? '/' : `/?stop=${encodeURIComponent(stop.dataset.stop)}`);
+    }));
+    narrow.addEventListener('change', () => show(current() || stops[0]));
+    show(current() || stops[0]);
   }
 
-  const months = document.querySelectorAll('.bars button:not(:disabled)');
-  months.forEach(button => button.addEventListener('click', () => {
-    months.forEach(month => {
-      month.setAttribute('aria-pressed', String(button === month));
-      document.getElementById(month.getAttribute('aria-controls')).hidden = month !== button;
-    });
+  // Follow-up questions open under the buttons, one at a time.
+  all('[data-sheets]').forEach((group) => {
+    const buttons = all('[data-sheet]', group);
+    buttons.forEach((button) => button.addEventListener('click', () => {
+      const opening = button.getAttribute('aria-expanded') !== 'true';
+      buttons.forEach((other) => {
+        const on = opening && other === button;
+        other.setAttribute('aria-expanded', String(on));
+        document.getElementById(other.dataset.sheet).classList.toggle('is-open', on);
+      });
+      if (opening) document.getElementById(button.dataset.sheet).querySelector('input:not([type="hidden"])')?.focus();
+    }));
+  });
+
+  // Fees: each month on the year line lists its cards.
+  const months = all('.months button:not(:disabled)');
+  months.forEach((button) => button.addEventListener('click', () => months.forEach((month) => {
+    month.setAttribute('aria-pressed', String(button === month));
+    document.getElementById(month.getAttribute('aria-controls')).hidden = month !== button;
+  })));
+
+  all('[data-dismiss]').forEach((button) => button.addEventListener('click', () => button.closest('.notice')?.remove()));
+  all('[data-confirm]').forEach((button) => button.addEventListener('click', (event) => {
+    if (!window.confirm(button.dataset.confirm)) event.preventDefault();
   }));
 
-  const navToggle = document.querySelector('[data-nav-toggle]');
-  const nav = document.querySelector('#primary-nav');
-  const navLabel = navToggle?.querySelector('[data-nav-label]');
-  if (navToggle && nav) {
-    navToggle.addEventListener('click', () => {
-      const open = nav.classList.toggle('is-open');
-      navToggle.setAttribute('aria-expanded', String(open));
-      if (navLabel) navLabel.textContent = open ? 'Close navigation' : 'Open navigation';
-    });
-    document.addEventListener('click', (event) => {
-      if (nav.classList.contains('is-open') && !nav.contains(event.target) && !navToggle.contains(event.target)) {
-        nav.classList.remove('is-open');
-        navToggle.setAttribute('aria-expanded', 'false');
-        if (navLabel) navLabel.textContent = 'Open navigation';
-      }
-    });
-  }
-
-  document.querySelectorAll('[data-dismiss]').forEach((button) => {
-    button.addEventListener('click', () => button.closest('.flash')?.remove());
-  });
-
-  document.querySelectorAll('[data-confirm]').forEach((button) => {
-    button.addEventListener('click', (event) => {
-      if (!window.confirm(button.dataset.confirm)) event.preventDefault();
-    });
-  });
-
-  const imageInput = document.querySelector('input[name="image_filename"]');
-  const imagePreview = document.querySelector('#card-preview-image');
-  const imageFallback = document.querySelector('#card-preview-fallback');
-  const nameInput = document.querySelector('input[name="name"]');
-  const bankInput = document.querySelector('input[name="bank"]');
-  const last4Input = document.querySelector('input[name="last4"]');
-  const previewName = document.querySelector('#card-preview-name');
-  const previewBank = document.querySelector('#card-preview-bank');
-  const previewLast4 = document.querySelector('#card-preview-last4');
-  const updateImagePreview = (filename) => {
-    const value = filename.trim();
-    if (imagePreview) {
-      imagePreview.hidden = !value;
-      if (value) imagePreview.src = `/images/${encodeURIComponent(value)}`;
-    }
-    if (imageFallback) imageFallback.hidden = Boolean(value);
+  // Card form: the card and its stop on the line update as you type.
+  const field = (name) => document.querySelector(`.card-form [name="${name}"]`);
+  const set = (id, value) => { const target = document.getElementById(id); if (target) target.textContent = value; };
+  const imageInput = field('image_filename');
+  const preview = document.getElementById('card-preview-image');
+  const fallback = document.getElementById('card-preview-fallback');
+  const updateImage = (filename) => {
+    if (preview) { preview.hidden = !filename; if (filename) preview.src = `/images/${encodeURIComponent(filename)}`; }
+    if (fallback) fallback.hidden = Boolean(filename);
   };
-  if (imageInput) {
-    updateImagePreview(imageInput.value || '');
-    imageInput.addEventListener('input', () => updateImagePreview(imageInput.value || ''));
+  all('[data-image-choice]').forEach((choice) => choice.addEventListener('change', () => {
+    if (!choice.checked) return;
+    imageInput.value = choice.dataset.imageChoice || '';
+    updateImage(imageInput.value);
+  }));
+  const updateStop = () => {
+    const fee = Number(field('annual_fee')?.value || 0);
+    const typed = (field('fee_anchor_date')?.value || '').trim().replace(/Sept/i, 'Sep');
+    const parsed = typed ? new Date(/^\d{4}-/.test(typed) ? `${typed}T00:00:00` : typed) : null;
+    const known = parsed && !Number.isNaN(parsed.getTime());
+    set('card-preview-day', known ? `${parsed.getDate()} ${parsed.toLocaleString('en-GB', { month: 'short' })}` : 'No date');
+    set('card-preview-fee', fee ? `Fee, ${document.querySelector('.card-form').dataset.currency} ${fee.toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'No annual fee');
+  };
+  if (field('name')) {
+    field('name').addEventListener('input', (event) => { set('card-preview-name', event.target.value || 'Your card'); set('card-preview-plate', event.target.value || 'Your card'); });
+    field('bank').addEventListener('input', (event) => { set('card-preview-bank', event.target.value || 'Bank'); set('card-preview-plate-bank', event.target.value || 'Bank'); });
+    field('last4').addEventListener('input', (event) => set('card-preview-last4', event.target.value));
+    ['annual_fee', 'fee_anchor_date'].forEach((name) => field(name).addEventListener('input', updateStop));
+    updateStop();
   }
-  document.querySelectorAll('[data-image-choice]').forEach((choice) => {
-    choice.addEventListener('change', () => {
-      if (!choice.checked) return;
-       const filename = choice.dataset.imageChoice || '';
-       if (imageInput) imageInput.value = filename;
-       updateImagePreview(filename);
-    });
-  });
-  if (nameInput && previewName) nameInput.addEventListener('input', () => { previewName.textContent = nameInput.value || 'Your card'; });
-  if (bankInput && previewBank) bankInput.addEventListener('input', () => { previewBank.textContent = bankInput.value || 'Issuer'; });
-  if (last4Input && previewLast4) last4Input.addEventListener('input', () => { previewLast4.textContent = last4Input.value ? `•••• ${last4Input.value}` : '•••• ••••'; });
 
+  // Recording a balance
   const accountPicker = document.querySelector('[data-account-picker]');
   const newAccountField = document.querySelector('[data-new-account]');
+  const balance = document.querySelector('#record-points input[name="balance"]');
   const updateAccountPicker = () => {
     if (!accountPicker || !newAccountField) return;
     const creating = accountPicker.value === 'new';
     newAccountField.hidden = !creating;
     const input = newAccountField.querySelector('input');
-    if (input) { input.disabled = !creating; input.required = creating; }
+    input.disabled = !creating;
+    input.required = creating;
   };
-  accountPicker?.addEventListener('change', () => {
-    updateAccountPicker();
-    const balance = document.querySelector('input[name="balance"]');
-    if (balance) balance.value = '';
-  });
+  accountPicker?.addEventListener('change', () => { updateAccountPicker(); if (balance) balance.value = ''; });
   updateAccountPicker();
+  all('[data-account-select]').forEach((link) => link.addEventListener('click', (event) => {
+    const option = accountPicker && Array.from(accountPicker.options).find((item) => item.dataset.accountName === link.dataset.accountSelect);
+    if (!option) return;
+    accountPicker.value = option.value;
+    updateAccountPicker();
+    // A previous account's unsaved balance must not be submitted to this one.
+    if (balance) balance.value = '';
+    event.preventDefault();
+    history.replaceState(null, '', '#record-points');
+    document.querySelector('#record-points')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    requestAnimationFrame(() => balance?.focus({ preventScroll: true }));
+  }));
 
-  document.querySelectorAll('[data-account-select]').forEach((link) => {
-    link.addEventListener('click', (event) => {
-      if (!accountPicker) return;
-      const option = Array.from(accountPicker.options).find((item) => item.dataset.accountName === link.dataset.accountSelect);
-      if (!option) return;
-      const balance = document.querySelector('input[name="balance"]');
-      accountPicker.value = option.value;
-      updateAccountPicker();
-      // A previous account's unsaved balance must not be submitted to this one.
-      if (balance) balance.value = '';
-      event.preventDefault();
-      history.replaceState(null, '', '#record-points');
-      const form = document.querySelector('#record-points');
-      if (form) form.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      if (balance) requestAnimationFrame(() => balance.focus({ preventScroll: true }));
+  // Times are stored with an offset and shown in the app's timezone.
+  all('time.js-local-datetime').forEach((time) => {
+    const parsed = new Date(time.getAttribute('datetime') || '');
+    if (Number.isNaN(parsed.getTime())) return;
+    const timeZone = root.dataset.timezone || 'Asia/Singapore';
+    const parts = new Intl.DateTimeFormat('en-SG', { day: 'numeric', month: 'short', year: 'numeric', timeZone }).formatToParts(parsed);
+    const part = (type) => parts.find((item) => item.type === type)?.value || '';
+    time.textContent = `${part('day')} ${/^(?:Sep|Sept)$/.test(part('month')) ? 'Sept' : part('month')} ${part('year')}`;
+    time.title = new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeStyle: 'short', timeZone }).format(parsed);
+  });
+
+  // Each form submits once. Going back in the browser makes it usable again.
+  all('form[method="post"]').forEach((form) => form.addEventListener('submit', (event) => {
+    if (form.dataset.submitting) { event.preventDefault(); return; }
+    form.dataset.submitting = 'true';
+    form.setAttribute('aria-busy', 'true');
+    requestAnimationFrame(() => all('button[type="submit"]', form).forEach((button) => {
+      button.disabled = true;
+      button.dataset.originalText = button.textContent;
+      if (button === event.submitter) button.textContent = form.action.endsWith('/telegram/test') ? 'Sending…' : 'Saving…';
+    }));
+  }));
+  window.addEventListener('pageshow', () => all('form[data-submitting]').forEach((form) => {
+    delete form.dataset.submitting;
+    form.removeAttribute('aria-busy');
+    all('button[data-original-text]', form).forEach((button) => {
+      button.disabled = false; button.textContent = button.dataset.originalText; delete button.dataset.originalText;
     });
-  });
-
-  document.querySelectorAll('time.js-local-datetime').forEach((time) => {
-    const value = time.getAttribute('datetime');
-    const parsed = value ? new Date(value) : null;
-    if (!parsed || Number.isNaN(parsed.getTime())) return;
-    const parts = new Intl.DateTimeFormat('en-SG', { day: '2-digit', month: 'short', year: 'numeric', timeZone: root.dataset.timezone || 'Asia/Singapore' }).formatToParts(parsed);
-    const day = parts.find((part) => part.type === 'day')?.value || '';
-    const monthValue = parts.find((part) => part.type === 'month')?.value || '';
-    const month = /^(?:Sep|Sept)$/.test(monthValue) ? 'Sept' : monthValue;
-    const year = parts.find((part) => part.type === 'year')?.value || '';
-    time.textContent = `${day} ${month} ${year}`;
-    time.title = new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeStyle: 'short', timeZone: root.dataset.timezone || 'Asia/Singapore' }).format(parsed);
-  });
-
-  document.querySelectorAll('form[method="post"]').forEach((form) => {
-    form.addEventListener('submit', (event) => {
-      if (form.dataset.submitting) { event.preventDefault(); return; }
-      form.dataset.submitting = 'true';
-      form.setAttribute('aria-busy', 'true');
-      requestAnimationFrame(() => form.querySelectorAll('button[type="submit"]').forEach((button) => {
-        button.disabled = true;
-        button.dataset.originalText = button.textContent;
-        if (button === event.submitter) button.textContent = form.action.endsWith('/telegram/test') ? 'Sending…' : 'Saving…';
-      }));
-    });
-  });
-  window.addEventListener('pageshow', () => {
-    document.querySelectorAll('form[data-submitting]').forEach((form) => {
-      delete form.dataset.submitting;
-      form.removeAttribute('aria-busy');
-      form.querySelectorAll('button[data-original-text]').forEach((button) => {
-        button.disabled = false; button.textContent = button.dataset.originalText; delete button.dataset.originalText;
-      });
-    });
-  });
-
-  const feePanel = document.querySelector('.fee-panel');
-  const feeStatus = feePanel?.querySelector('.status-pill')?.textContent.trim().toLowerCase();
-  const feeActions = feePanel?.querySelector('.fee-actions');
-  if (feeActions && document.body.hasAttribute('data-archived-card')) feeActions.hidden = true;
-  if (feeActions && (feeStatus === 'waived' || feeStatus === 'paid')) feeActions.hidden = true;
-  feeActions?.querySelectorAll('button').forEach((button) => {
-    if (button.textContent.trim().toLowerCase() === 'request waiver') button.textContent = 'Record waiver request';
-  });
+  }));
 })();

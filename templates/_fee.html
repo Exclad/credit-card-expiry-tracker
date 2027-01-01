@@ -1,0 +1,56 @@
+{% from "_parts.html" import icon, station, face, csrf with context %}
+{# The forms that move a fee along. `uid` keeps field ids unique when a page holds several. #}
+{% macro hidden(status, return_to) %}{{ csrf() }}<input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="happened_on" value="{{ today }}"><input type="hidden" name="return_to" value="{{ return_to }}">{% endmacro %}
+
+{% macro one_step(cycle, status, label, return_to, main=false) %}
+<form method="post" action="/fee-cycles/{{ cycle.id }}/status">{{ hidden(status, return_to) }}<button class="button{{ ' button-main' if main }}" type="submit">{{ label }}</button></form>
+{% endmacro %}
+
+{% macro amount_step(cycle, status, question, label, return_to, uid, usual) %}
+<form class="step-form" method="post" action="/fee-cycles/{{ cycle.id }}/status">{{ hidden(status, return_to) }}
+  <div class="field"><label for="{{ status }}-amount{{ uid }}">{{ question }}</label><div class="with-prefix"><span>{{ settings.currency }}</span><input id="{{ status }}-amount{{ uid }}" name="amount" inputmode="decimal" type="number" min="0" max="92233720368547758.07" step="0.01"></div><small>Leave it blank if it was the usual {{ settings.currency }} {{ usual|cents_display }}.</small></div>
+  <button class="button" type="submit">{{ label }}</button></form>
+{% endmacro %}
+
+{% macro later_step(cycle, return_to, uid) %}
+<form class="step-form" method="post" action="/fee-cycles/{{ cycle.id }}/snooze">{{ csrf() }}<input type="hidden" name="return_to" value="{{ return_to }}">
+  <div class="field"><label for="snooze-until{{ uid }}">Remind me again on</label><input id="snooze-until{{ uid }}" type="text" name="until" value="{{ snooze_default(cycle)|date_display }}" placeholder="21 Sept 2026" autocomplete="off" required></div>
+  <button class="button" type="submit">Snooze until then</button></form>
+{% endmacro %}
+
+{% macro fee_actions(stop, return_to, uid='') %}
+{% set cycle, status, usual = stop.cycle, stop.cycle.status, stop.card.annual_fee_cents %}
+<div class="steps" data-sheets>
+  <div class="acts">
+    {% if status == 'waiver_requested' %}
+    {{ one_step(cycle, 'waived', 'They waived it', return_to, true) }}
+    <button class="button" type="button" data-sheet="later{{ uid }}" aria-controls="later{{ uid }}" aria-expanded="false">Still waiting</button>
+    {% else %}
+    {{ one_step(cycle, 'waiver_requested', 'I’ve asked for a waiver', return_to, true) }}
+    {% if status == 'upcoming' %}<button class="button" type="button" data-sheet="charged{{ uid }}" aria-controls="charged{{ uid }}" aria-expanded="false">It’s been charged</button>
+    {% else %}<button class="button" type="button" data-sheet="paid{{ uid }}" aria-controls="paid{{ uid }}" aria-expanded="false">I paid it</button>{% endif %}
+    {% endif %}
+    <button class="text-button" type="button" data-sheet="more{{ uid }}" aria-controls="more{{ uid }}" aria-expanded="false">Something else</button>
+  </div>
+  {% if status == 'upcoming' %}<div class="sheet" id="charged{{ uid }}">{{ amount_step(cycle, 'charged', 'How much did they charge?', 'Save the charge', return_to, uid, usual) }}</div>{% endif %}
+  {% if status == 'charged' %}<div class="sheet" id="paid{{ uid }}">{{ amount_step(cycle, 'paid', 'How much did you pay?', 'Save as paid', return_to, uid, usual) }}</div>{% endif %}
+  {% if status == 'waiver_requested' %}<div class="sheet" id="later{{ uid }}">{{ later_step(cycle, return_to, uid) }}</div>{% endif %}
+  <div class="sheet" id="more{{ uid }}">
+    {% if status != 'charged' %}{{ amount_step(cycle, 'paid', 'How much did you pay?', 'I paid it', return_to, uid, usual) }}{% endif %}
+    {% if status != 'waiver_requested' %}{{ later_step(cycle, return_to, uid) }}
+    <div class="step-form"><p>Already waived?</p>{{ one_step(cycle, 'waived', 'They waived it', return_to) }}</div>{% endif %}
+  </div>
+</div>
+{% endmacro %}
+
+{% macro years(stop) %}
+<ol class="years" aria-label="Every year so far">
+  {% for row in stop.history %}<li class="year-{{ row.status|replace('_', '-') }}">{{ station(row.status) }}<b>{{ row.year }}</b><span>{{ row.label }}</span></li>{% endfor %}
+  <li class="is-next">{{ station('open') }}<b>{{ stop.next_year }}</b><span>{{ stop.next_day }}</span></li>
+</ol>
+{% endmacro %}
+
+{% macro plan(stop) %}
+<ul class="plan">{% for row in stop.plan %}<li><b>{{ row.day }}{% if row.year %} {{ row.year }}{% endif %}</b><span>{{ row.text }}{% if row.again %}, and again {{ row.again|join(" and ") }}{% endif %}</span></li>{% else %}<li><span>Nothing is scheduled.</span></li>{% endfor %}</ul>
+{% if not reminders_ready and stop.plan %}<p class="aside-line">Telegram reminders aren’t sending yet. <a href="/telegram">See what’s missing</a></p>{% endif %}
+{% endmacro %}
