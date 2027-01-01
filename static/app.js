@@ -81,14 +81,35 @@
   const imageInput = field('image_filename');
   const preview = document.getElementById('card-preview-image');
   const fallback = document.getElementById('card-preview-fallback');
-  const updateImage = (filename) => {
-    if (preview) { preview.hidden = !filename; if (filename) preview.src = `/images/${encodeURIComponent(filename)}`; }
-    if (fallback) fallback.hidden = Boolean(filename);
+  const showImage = (source) => {
+    if (preview) { preview.hidden = !source; if (source) preview.src = source; }
+    if (fallback) fallback.hidden = Boolean(source);
   };
+  const updateImage = (filename) => showImage(filename && `/images/${encodeURIComponent(filename)}`);
+  const upload = field('picture');
+  const uploadPicture = document.getElementById('upload-picture');
+  let uploadSource = '';
+  const readUpload = () => {
+    const file = upload.files[0];
+    if (uploadSource) URL.revokeObjectURL(uploadSource);
+    const problem = !file ? '' : !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) ? 'Choose a PNG, JPG or WebP picture.' : file.size > 5 * 1024 * 1024 ? 'Choose a picture under 5 MB.' : '';
+    upload.setCustomValidity(problem);
+    uploadSource = file && !problem ? URL.createObjectURL(file) : '';
+    uploadPicture.hidden = !uploadSource;
+    if (uploadSource) uploadPicture.src = uploadSource;
+    // The attached picture wins when the form is saved, so nothing in the list looks chosen.
+    all('[data-image-choice]').forEach((choice) => { choice.checked = !file && choice.dataset.imageChoice === imageInput.value; });
+    if (uploadSource) showImage(uploadSource); else updateImage(imageInput.value);
+    if (problem) upload.reportValidity();
+  };
+  upload?.addEventListener('change', readUpload);
+  // Some browsers keep the chosen file when the page reloads.
+  if (upload?.files.length) readUpload();
   all('[data-image-choice]').forEach((choice) => choice.addEventListener('change', () => {
     if (!choice.checked) return;
     imageInput.value = choice.dataset.imageChoice || '';
-    updateImage(imageInput.value);
+    upload.value = '';
+    readUpload();
   }));
   const updateStop = () => {
     const fee = Number(field('annual_fee')?.value || 0);

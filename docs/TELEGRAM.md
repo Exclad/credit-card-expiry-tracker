@@ -18,7 +18,17 @@ When `TELEGRAM_WEBHOOK_SECRET` is configured, inbound commands use the authentic
 - Reward expiry: confirmed amount/date, 30-day, 7-day and date-of-expiry thresholds. Only the latest missed threshold sends after downtime. Edited facts invalidate old prompts; resolved expiries stop sending. Global expiry settings and account reminder controls apply. See [reward semantics](REWARDS.md).
 - Account controls: balance-check intervals may override the global default. Reminder-disabled and archived accounts pause both balance checks and expiry alerts; restoration retains history and delivery dedupe.
 - Wording: messages name the fee, expiry or check date in `DD MMM YYYY` form. A fee message never presents its own send date as a deadline.
-- Snooze: persisted on the fee cycle. Web inputs require a future date. Archived cards pause fee delivery and can be restored with their history.
+- Snooze: persisted on the fee cycle, and it schedules its own `fee_snooze` reminder for that date, so it still sends after every lead threshold has gone out. If a lead reminder falls due at the same time, one message is sent. For a requested waiver the snooze moves the next follow-up instead of adding a message. Answering the fee, or snoozing to another date, drops the earlier one. Web inputs require a future date. Archived cards pause fee delivery and can be restored with their history.
+
+## Buttons
+
+Scheduled reminders carry the choices the website offers for that record: the fee steps, "Remind me later" in 3, 7 or 14 days, "I used them" for expiring points ("They expired" from the expiry date), and "Update the balance" for a balance check. `/fees` uses the same buttons. `reminder_buttons` reads the record when the message is sent.
+
+- A tap edits the message to show what is recorded now and the choices that remain. A message too old to edit gets a new one. Each tap is acknowledged with `answerCallbackQuery`, otherwise Telegram shows the button as busy.
+- "They waived it" and "I paid it" are final, so they ask once more before saving. Expiry outcomes can be undone from the same message and never change a balance.
+- "Update the balance" asks a question and records the number sent as a reply to it. The account comes from the question's own text, so nothing is kept between messages.
+- Tapping a button on an out-of-date message changes nothing and refreshes it. Archived records answer that they are paused. The allowlist, `update_id` replay safety and callback validation apply to every button.
+- Telegram refusing a reply (400 or 403) is logged and skipped, because the record is already saved and a retry would be refused again. Rate limits and outages are retried. A failed acknowledgement is ignored.
 
 ## Retries and observability
 
@@ -36,10 +46,11 @@ Editing an exact fee date retires untouched cycles while preserving recorded eve
 2. On `/telegram`, confirm configuration and a recent scheduler heartbeat. A flag alone is not proof of a running worker.
 3. Send one generic test message. Start/unblock the bot if Telegram reports chat permissions; check token/chat settings for rejected requests.
 4. Confirm relevant exact fee dates or recorded points balances. Verify queue entries and their due dates; refresh after about 30 seconds.
-5. Check delivery/retry status and server logs. Restart and verify successful reminders are not resent.
+5. Send `/fees`, tap a button and check that the message and the website both change.
+6. Check delivery/retry status and server logs. Restart and verify successful reminders are not resent.
 
 ## Reading a quiet queue
 
-The overview and Telegram screen share a read-only preview of eligible reminders already created by the scheduler. Their message bodies use the delivery formatter. Paused accounts, disabled lead times, replaced balances and resolved items are excluded. Snoozed thresholds that coincide collapse to the latest one. Recent reminders list up to eight successful scheduled sends using current account and card names. Connection tests are separate.
+The overview and Telegram screen share a read-only preview of eligible reminders already created by the scheduler. Their message bodies use the delivery formatter. Paused accounts, disabled lead times, replaced balances and resolved items are excluded. Snoozed reminders that coincide collapse to the latest one. Recent reminders list up to eight successful scheduled sends using current account and card names. Connection tests are separate.
 
 A due balance check can remain on the dashboard after its reminder was sent. Record another balance to start the next interval. Restoring an earlier interval reactivates a skipped, unsent prompt for the same due date while retaining recipient progress. A successful connection test confirms API acceptance only. Check the chat and device notification settings separately.

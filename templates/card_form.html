@@ -13,7 +13,7 @@
   <p class="crumb"><a href="{{ back }}">{{ 'Back to ' ~ card.name if editing else 'All cards' }}</a></p>
   <h1>{{ 'Edit card' if editing else 'Add a card' }}</h1>
   {% if not editing %}<p class="note">The bank, the card’s name and the fee are enough to start.</p>{% endif %}
-  <form class="card-form" method="post" action="{{ '/cards/' ~ card.id if editing else '/cards' }}" data-currency="{{ settings.currency }}">{{ csrf() }}<input type="hidden" name="submission_key" value="{{ submitted.get('submission_key', submission_key) }}">
+  <form class="card-form" method="post" enctype="multipart/form-data" action="{{ '/cards/' ~ card.id if editing else '/cards' }}" data-currency="{{ settings.currency }}">{{ csrf() }}<input type="hidden" name="submission_key" value="{{ submitted.get('submission_key', submission_key) }}">
     <section><h2>The card</h2><div class="fields">
       <label class="field"><span>Bank</span><input name="bank" maxlength="100" value="{{ bank }}" required placeholder="Such as UOB"></label>
       <label class="field"><span>Card name</span><input name="name" maxlength="150" value="{{ name }}" required placeholder="Such as PRVI Miles Visa"></label>
@@ -27,8 +27,9 @@
     </div></section>
     <section><h2>Card picture</h2>
       <input type="hidden" name="image_filename" id="image-filename" value="{{ selected_image }}">
-      {% if image_options|default([]) %}<div class="art-picker" role="radiogroup" aria-label="Card picture"><label><input type="radio" name="image_choice" value="" data-image-choice=""{% if not selected_image %} checked{% endif %}><span class="none">No picture</span></label>{% for image in image_options %}<label><input type="radio" name="image_choice" value="{{ image }}" data-image-choice="{{ image }}"{% if selected_image == image %} checked{% endif %}><img src="/images/{{ image|urlencode }}" alt="" loading="lazy"><span>{{ 'Plain card' if image == 'default.png' else image.rsplit('.', 1)[0]|replace('_', ' ') }}</span></label>{% endfor %}</div>
-      {% else %}<p class="note" role="status">No card artwork is installed. You can save this card without a picture.</p>{% endif %}
+      <div class="fields upload"><label class="field"><span>Use your own picture</span><input type="file" name="picture" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG or WebP, up to 5 MB, cropped to the shape of a card. Use the bank’s picture, not a photo that shows your card number.</small></label><img class="face" id="upload-picture" alt="The picture you chose" hidden></div>
+      {% if image_options|default([]) %}<p class="upload-or" id="art-title">Or choose one of these</p><div class="art-picker" role="radiogroup" aria-labelledby="art-title"><label><input type="radio" name="image_choice" value="" data-image-choice=""{% if not selected_image %} checked{% endif %}><span class="none">No picture</span></label>{% for image in image_options %}<label><input type="radio" name="image_choice" value="{{ image }}" data-image-choice="{{ image }}"{% if selected_image == image %} checked{% endif %}><img src="/images/{{ image|urlencode }}" alt="" loading="lazy"><span>{{ 'Plain card' if image == 'default.png' else image|picture_label }}</span></label>{% endfor %}</div>
+      {% else %}<p class="note" role="status">You haven’t added any pictures yet. You can save this card without one.</p>{% endif %}
     </section>
     <section><h2>Your own notes</h2><div class="fields">
       <label class="field full"><span>Note</span><textarea name="notes" rows="3" placeholder="Such as how you got the last waiver, or who to call">{{ submitted.get('notes', card.notes if editing else '') }}</textarea></label>

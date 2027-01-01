@@ -36,6 +36,7 @@
       </dl>
       {% if connection.get('telegram.connection.error') %}<p class="aside-line">{{ connection.get('telegram.connection.error') }}</p>{% endif %}
       <form class="acts" action="/telegram/test" method="post">{{ csrf() }}<button class="button" type="submit"{% if not configured %} disabled{% endif %}>Send a test message</button></form>
+      <p class="aside-line">Each reminder comes with buttons, so you can answer it from the chat.</p>
       <h3>What you can send it</h3><ul class="commands"><li><code>/fees</code> lists your open fees</li><li><code>/points</code> lists your points</li><li><code>/points NAME BALANCE</code> records a balance</li></ul>
     </section>
   </div>
@@ -45,7 +46,7 @@
   {% if rows %}
   {% call(row) line(rows, 'Sent and scheduled messages') %}
   {% set message = row.reminder %}
-  <div class="stop-row">{{ when(row) }}{{ station(row.state) }}<span class="stop-text">{% if message.sent_at %}<b>{{ message.entity_name or 'No longer available' }}</b><span>{{ {'fee_lead': 'Annual fee reminder sent', 'waiver_followup': 'Waiver follow-up sent', 'reward_expiry': 'Expiry reminder sent', 'points_stale': 'Balance check sent'}[message.kind] }}</span>{% else %}<span class="message">{{ message.message }}</span>{% if message.last_error %}<span class="due">Retry pending after {{ message.attempts }} attempt{{ 's' if message.attempts != 1 else '' }}: {{ message.last_error }}</span>{% endif %}{% endif %}</span></div>
+  <div class="stop-row">{{ when(row) }}{{ station(row.state) }}<span class="stop-text">{% if message.sent_at %}<b>{{ message.entity_name or 'No longer available' }}</b><span>{{ {'fee_lead': 'Annual fee reminder sent', 'fee_snooze': 'Annual fee reminder sent again', 'waiver_followup': 'Waiver follow-up sent', 'reward_expiry': 'Expiry reminder sent', 'points_stale': 'Balance check sent'}[message.kind] }}</span>{% else %}<span class="message">{{ message.message }}</span>{% if message.last_error %}<span class="due">Retry pending after {{ message.attempts }} attempt{{ 's' if message.attempts != 1 else '' }}: {{ message.last_error }}</span>{% endif %}{% endif %}</span></div>
   {% endcall %}
   {% else %}<p class="side-note">No messages yet. They appear here once a card has a fee date or you’ve recorded a balance.</p>{% endif %}
 </section>

@@ -1,6 +1,6 @@
 # Adversarial review
 
-Updated: 2026-10-02
+Updated: 2027-01-01
 
 ## Fixed findings
 
@@ -13,19 +13,22 @@ Updated: 2026-10-02
 - Backup downloads use unique private snapshots and remove each snapshot after the response completes, preventing concurrent downloads from overwriting a shared `tracker-latest.db` file.
 - Fee transitions and points delta calculation reserve the SQLite writer before reading current state, preventing concurrent updates from applying decisions based on stale rows.
 - A `pip-audit` check found published advisories in the original FastAPI/Starlette, `python-multipart`, and pytest pins. The requirements now use the minimum tested compatible fixes (`fastapi==0.133.1`, `starlette==1.3.1`, `python-multipart==0.0.31`, `pytest==9.0.3`); the updated set reports no known vulnerabilities.
+- Picture uploads need the CSRF token and an active card. The type comes from the file's first bytes, never its name or declared type, so HTML and SVG are refused. The stored name is built from the card's name and a content fingerprint, so an upload cannot choose a path or overwrite another picture. Files are written beside the target and renamed. Pictures are served with `nosniff`. Form bodies stop being read at 20 MB, and pictures over 5 MB are refused.
+- Telegram button data is validated against fixed choices, and final fee outcomes need a second tap. A reply Telegram permanently refuses no longer stops later updates from being read.
 
 ## Remaining risks and limitations
 
 - The integrated worker and `app/jobs.py:run_once()` now share a renewable SQLite lease. Lease renewal runs in a heartbeat thread, so a long poll or delivery batch does not allow a second worker to take over while the first is still active. Waiting integrated workers retry acquisition after the current owner releases or expires. A process that is forcibly terminated can still leave a lease until its TTL expires.
 - Web mutation routes validate required fields and dates, constrain redirects to local paths, and return client errors for malformed input. CSRF remains required for web mutations, and the webhook secret is checked with constant-time comparison.
 - The app has no user authentication. The intended deployment is private/local; exposing it beyond a trusted boundary exposes card metadata, exports, backups, and mutation routes.
+- Pictures are stored as sent, including any location data a phone added, and are visible to any client that can reach the app. The app cannot delete a picture; remove unused ones from the image directory.
 - Backups and CSV export are directly downloadable by any client that can reach the app. Keep the data directory and deployment network private.
 - Telegram allowlisting is chat-ID based. The bot token and allowlist must remain in private environment configuration; no token or private data was read into this review artifact.
 - Telegram delivery cannot be exactly-once: a process crash after Telegram accepts a message but before SQLite records completion can cause a retry. The worker lease prevents live workers from sending the same scheduled reminder concurrently without holding a database write lock during network calls.
 
 ## Reviewed areas
 
-Reviewed `app/config.py`, `app/db.py`, `app/domain.py`, `app/services.py`, `app/telegram.py`, `app/jobs.py`, `app/main.py`, templates, tests, and repository configuration. No secrets were emitted. Tests use temporary databases and do not contact Telegram or use production data.
+Reviewed `app/config.py`, `app/db.py`, `app/domain.py`, `app/services.py`, `app/telegram.py`, `app/jobs.py`, `app/main.py`, `app/pictures.py`, templates, tests, and repository configuration. No secrets were emitted. Tests use temporary databases and do not contact Telegram or use production data.
 
 ## Production regression protection
 

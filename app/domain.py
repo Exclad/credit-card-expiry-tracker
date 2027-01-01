@@ -5,6 +5,9 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 FEE_STATUSES = ("upcoming", "charged", "waiver_requested", "waived", "paid")
+# What each fee can still become. Waived and paid are final.
+FEE_TRANSITIONS = {"upcoming": {"charged", "waiver_requested", "waived", "paid"}, "charged": {"waiver_requested", "waived", "paid"},
+                   "waiver_requested": {"waived", "paid"}, "waived": set(), "paid": set()}
 
 
 def annual_occurrence(anchor: date, year: int) -> date:

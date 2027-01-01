@@ -17,6 +17,7 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.responses import JSONResponse
@@ -27,12 +28,15 @@ from .config import Settings, load_settings
 from .db import Database
 from .domain import display_date, next_annual_fee
 from .lease import BackgroundLease
+from .pictures import MAX_PICTURE_BYTES, PICTURE_SUFFIXES, picture_label, save_picture
 from .route import OPEN, OUTCOME, card_label, fee_stop, lay_line, long_day, money, page_date, reward_stop
 from .services import Tracker, import_legacy
-from .telegram import BotHandler, TelegramClient, safe_delivery_error
+from .telegram import BotHandler, TelegramClient, TelegramError, safe_delivery_error
 
 ROOT = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
+# Well above the picture limit, so a picture that is only a little too large still gets the form back.
+MAX_FORM_BYTES = 20 * 1024 * 1024
 
 
 def parse_user_date(value: object) -> date:
@@ -109,7 +113,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     async def protected_form(request: Request):
-        form = await request.form()
+        received = 0
+        async def receive():
+            nonlocal received
+            message = await request.receive()
+            received += len(message.get("body", b""))
+            if received > MAX_FORM_BYTES:
+                raise HTTPException(413, "That file is too large. Choose a picture under 5 MB.")
+            return message
+        form = await Request(request.scope, receive).form()
         submitted, cookie = str(form.get("csrf_token") or ""), str(request.cookies.get("csrf_token") or "")
         if not submitted or not cookie or not hmac.compare_digest(submitted,cookie):
             raise HTTPException(403, "Invalid CSRF token")
@@ -126,6 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     templates.env.globals["snooze_default"] = snooze_default
     templates.env.filters["card_label"] = card_label
+    templates.env.filters["picture_label"] = picture_label
     templates.env.filters["long_day"] = lambda value: long_day(value if isinstance(value, date) else date.fromisoformat(str(value)[:10]), local_today())
     templates.env.globals["reminders_ready"] = bool(cfg.telegram_bot_token and cfg.telegram_chat_ids and cfg.start_background_jobs)
     templates.env.filters["next_anniversary"] = lambda anchor: next_annual_fee(date.fromisoformat(anchor), local_today())
@@ -149,11 +162,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "submission_key": uuid.uuid4().hex, "asset_version": asset_version, **context})
 
     def image_options():
-        return sorted({p.name for folder in image_dirs for p in folder.iterdir() if p.is_file() and p.suffix.lower() in {".png",".jpg",".jpeg",".webp"}})
+        return sorted({p.name for folder in image_dirs for p in folder.iterdir() if p.is_file() and p.suffix.lower() in PICTURE_SUFFIXES})
 
     def validate_image(values: dict):
         filename=values.get("image_filename") or ""
         if filename and (filename != Path(filename).name or filename not in image_options()): raise ValueError("Select an available card image")
+
+    async def card_values(request: Request):
+        """Split the card form into its text fields and the picture, if one was attached."""
+        form = await protected_form(request)
+        upload = form.get("picture")
+        return {key: value for key, value in form.items() if isinstance(value, str)}, upload if isinstance(upload, UploadFile) and upload.filename else None
+
+    async def choose_picture(values: dict, upload: UploadFile | None):
+        """An attached picture wins over the list. It stays chosen if another field needs fixing."""
+        if upload:
+            data = await upload.read(MAX_PICTURE_BYTES + 1)
+            values["image_filename"] = save_picture(cfg.card_image_dir, data, f"{values.get('bank', '')} {values.get('name', '')}")
+        validate_image(values)
 
     def local_return_to(value: object, default: str = "/") -> str:
         target = str(value or default)
@@ -266,9 +292,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/cards")
     async def create_card(request: Request):
-        values = dict(await protected_form(request))
+        values, upload = await card_values(request)
         try:
-            validate_image(values)
+            await choose_picture(values, upload)
             if not values.get("bank") or not values.get("name"):
                 raise ValueError("Bank and card name are required")
             if not str(values.get('annual_fee') or '').strip():
@@ -311,11 +337,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def update_card(request: Request, card_id: str):
         existing = tracker.get_card(card_id)
         if not existing: raise HTTPException(404)
-        values=dict(await protected_form(request))
+        values, upload = await card_values(request)
         if existing["card"]["cancelled_on"]:
             return card_form_error(request, values, "Archived cards must be restored before editing", card_id)
         try:
-            validate_image(values)
+            await choose_picture(values, upload)
             for key in ("fee_anchor_date", "cancelled_on"):
                 if values.get(key): values[key] = parse_user_date(values[key]).isoformat()
             tracker.save_card(values, card_id)
@@ -537,7 +563,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def image(filename: str):
         for folder in image_dirs:
             root = folder.resolve(); target = (root / Path(filename).name).resolve()
-            if root in target.parents and target.is_file(): return FileResponse(target)
+            if root in target.parents and target.is_file(): return FileResponse(target, headers={"X-Content-Type-Options": "nosniff"})
         raise HTTPException(404)
 
     @app.get("/export/cards.csv")
@@ -582,7 +608,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker_running = False
         today = local_today()
         def message_row(row, on, **values):
-            return {'key': f"message-{row['id']}", 'kind': 'fee' if row['kind'] in {'fee_lead', 'waiver_followup'} else 'points', 'on': on, 'reminder': row, **values}
+            return {'key': f"message-{row['id']}", 'kind': 'fee' if row['kind'] in {'fee_lead', 'fee_snooze', 'waiver_followup'} else 'points', 'on': on, 'reminder': row, **values}
         rows = [message_row(row, max(today, date.fromisoformat(row['scheduled_on'])), state='late' if row['last_error'] else 'open', ahead=True) for row in upcoming]
         rows += [message_row(row, min(today, datetime.fromisoformat(row['sent_at']).astimezone(cfg.timezone).date()), state='waived', ahead=False) for row in reversed(recent)]
         rows = lay_line(rows, today) if rows else []
@@ -723,6 +749,11 @@ async def background_iteration(cfg, tracker, client, handler, lease):
                 except ValueError:
                     # Bad commands must not poison every later update.
                     logger.warning("Telegram command validation failed")
+                except TelegramError as exc:
+                    # A reply that Telegram refuses will be refused again. Anything else is worth another try.
+                    if exc.code not in {400, 403}:
+                        raise
+                    logger.warning("Telegram refused a reply (%s)", exc.code)
                 next_offset = max(next_offset, update_id + 1)
                 with tracker.db.connect() as conn:
                     conn.execute("INSERT INTO app_state(key,value) VALUES('telegram_offset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(next_offset),))

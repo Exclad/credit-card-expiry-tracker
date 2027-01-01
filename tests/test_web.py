@@ -130,7 +130,7 @@ def test_card_form_uses_available_art_and_has_no_broken_default(tmp_path):
     with TestClient(create_app(settings)) as client:
         empty=client.get("/cards/new")
         assert empty.status_code == 200
-        assert "No card artwork is installed" in empty.text
+        assert "You haven’t added any pictures yet" in empty.text
         assert "/images/default.png" not in empty.text
         (tmp_path/"images"/"sample.png").write_bytes(b"png")
         available=client.get("/cards/new")

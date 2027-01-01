@@ -106,7 +106,8 @@ def what_happens_next(cycle, amount: str, bank: str, queue, today: date) -> list
     for reminder in queue:
         if reminder["entity_type"] == "fee_cycle" and reminder["entity_id"] == str(cycle["id"]):
             on = max(today, date.fromisoformat(reminder["scheduled_on"]))
-            plan.append({"on": on, "text": f"Telegram reminder to chase {bank}" if reminder["kind"] == "waiver_followup" else "Telegram reminder to ask for a waiver"})
+            text = f"to chase {bank}" if reminder["kind"] == "waiver_followup" else "about this fee" if cycle["status"] == "charged" else "to ask for a waiver"
+            plan.append({"on": on, "text": f"Telegram reminder {text}"})
     fee_date = date.fromisoformat(cycle["occurrence_date"])
     if fee_date >= today:
         plan.append({"on": fee_date, "text": f"Fee date, {amount}"})

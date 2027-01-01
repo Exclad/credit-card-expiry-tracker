@@ -160,6 +160,18 @@ jobs:
             --data-urlencode 'annual_fee=1')
           test "$bind_status" = 303
 
+          printf '\x89PNG\r\n\x1a\nci-upload' > /tmp/ci-upload.png
+          upload_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --cookie "$bind_cookie_jar" --cookie-jar "$bind_cookie_jar" \
+            --form-string "csrf_token=$bind_csrf_token" \
+            --form-string 'bank=CI' \
+            --form-string 'name=Upload' \
+            --form-string 'annual_fee=0' \
+            --form 'picture=@/tmp/ci-upload.png' \
+            http://127.0.0.1:12012/cards)
+          test "$upload_status" = 303
+          uploaded=$(basename "$HOST_DATA_DIR"/card_images/CI_Upload-*.png)
+
           docker compose restart tracker
           for attempt in $(seq 1 30); do
             if curl --fail --silent --show-error http://127.0.0.1:12012/cards > /tmp/card-ledger-bind-after-restart.html; then
@@ -172,3 +184,4 @@ jobs:
             sleep 2
           done
           grep -q 'CI Bind Card' /tmp/card-ledger-bind-after-restart.html
+          curl --fail --silent --show-error "http://127.0.0.1:12012/images/$uploaded" | cmp - /tmp/ci-upload.png

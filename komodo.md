@@ -83,7 +83,7 @@ Deploy the Stack, then check:
 2. `http://127.0.0.1:12012` responds on the Docker host and `http://<server-lan-ip>:12012` responds from the trusted LAN, or the authenticated HTTPS proxy reaches it.
 3. Add a test card and confirm `/volume2/docker/credit-card-tracker/tracker.db` exists.
 4. Redeploy the Stack and confirm the test card remains.
-5. Add card artwork through the documented data directory and confirm it remains under `/volume2/docker/credit-card-tracker/card_images` after another redeploy.
+5. Edit the test card, upload a picture, and confirm it remains under `/volume2/docker/credit-card-tracker/card_images` after another redeploy.
 
 Repository updates require a Stack redeploy. A browser reload then receives content-versioned CSS and JavaScript URLs, so old cached UI assets are not reused.
 

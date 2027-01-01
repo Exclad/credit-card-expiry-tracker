@@ -6,11 +6,11 @@ Card Ledger is a server-rendered FastAPI application backed by SQLite. Keep depl
 
 ## Current behavior
 
-Cards support artwork, tags, exact/approximate fee dates, fee lifecycle/history, archive/restore, and imports. Points use named reward pools, with one shared UOB UNI$ balance. Imported ambiguous points now have an explicit review/confirmation workflow retaining source records and card links. Spend/welcome-offer context is imported; manual spend entry and broader analytics remain outside the current scope.
+Cards support artwork (chosen from the image directory or uploaded in the card form), tags, exact/approximate fee dates, fee lifecycle/history, archive/restore, and imports. Points use named reward pools, with one shared UOB UNI$ balance. Imported ambiguous points now have an explicit review/confirmation workflow retaining source records and card links. Spend/welcome-offer context is imported; manual spend entry and broader analytics remain outside the current scope.
 
 Scheduled Telegram delivery is lease-protected, survives restarts, and runs independently of inbound polling. The long-poll HTTP timeout exceeds Telegram's wait. Worker health comes from actual heartbeat/lease state. Per-recipient success survives retry/restart; skipped reminders are distinct from messages sent. See [Telegram operation](TELEGRAM.md) for configuration, triggers, retries, known delivery limits, and deployment verification.
 
-New card and points form submissions are replay-safe. Charged fees can record waiver requests. Exact imported dates create fee cycles even with Telegram disabled. Snooze requires a future date.
+New card and points form submissions are replay-safe. Charged fees can record waiver requests. Exact imported dates create fee cycles even with Telegram disabled. Snooze requires a future date and sends its own reminder then. Reminders carry buttons that record the answer from the chat.
 
 The interface is "Route": every fee and points expiry is a stop on a line, overdue ones before "You are here" and future ones after. `app/route.py` decides the order, wording and state of each stop, and `templates/_parts.html` and `templates/_fee.html` hold the shared pieces. Dark is the default theme. See [UI decisions](UI.md) and [the design rules](../DESIGN.md).
 
@@ -26,7 +26,8 @@ GitHub publication does not prove Forgejo mirror synchronization or NAS deployme
 
 - `app/main.py`: HTTP routes, CSRF, templates, startup, backup/export, webhook, worker lifecycle.
 - `app/services.py`: cards, fees, points, reminder eligibility/retries, import reconciliation and legacy import.
-- `app/telegram.py`: sanitized Bot API transport, commands, recipient dedupe.
+- `app/telegram.py`: sanitized Bot API transport, commands, reminder buttons, recipient dedupe.
+- `app/pictures.py`: checks, names and stores uploaded card pictures.
 - `app/lease.py`, `app/jobs.py`: renewable worker lease and explicit one-shot job.
 - `app/db.py`, `app/domain.py`: additive migrations, backup, validation, recurrence.
 - `templates/`, `static/`: UI and browser behavior.
