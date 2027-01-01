@@ -120,9 +120,9 @@ def test_dashboard_counts_all_fees_and_uses_latest_points_timestamp(tmp_path):
         app.state.tracker.record_points('Z',100,'web',recorded_at=datetime(2026,9,1,tzinfo=tz))
         response=client.get('/')
         # Every open fee is a stop on the line; nothing is cut off.
-        assert response.context['open_fee_count']==10 and len(response.context['upcoming'])==10
+        assert [stop['kind'] for stop in response.context['stops'] if stop['open']]==['fee']*10
         assert all(f'href="/cards/{card}?cycle=' in response.text for card in cards)
-        assert response.context['latest_entry']['account_name']=='A'
+        assert client.get('/points').context['latest_entry']['account_name']=='A'
         assert '>2 Oct 2026<' in response.text
 
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_parts.html" import icon, face, notice with context %}
+{% from "_parts.html" import face, notice with context %}
 {% set archived = archived_view|default(false) %}
 {% block title %}{{ 'Archived cards' if archived else 'My cards' }}{% endblock %}
 {% block content %}

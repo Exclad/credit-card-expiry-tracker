@@ -27,7 +27,7 @@ from .config import Settings, load_settings
 from .db import Database
 from .domain import display_date, next_annual_fee
 from .lease import BackgroundLease
-from .route import OPEN, OUTCOME, card_label, fee_stop, lay_line, long_day, money, page_date, reward_stop, short_day
+from .route import OPEN, OUTCOME, card_label, fee_stop, lay_line, long_day, money, page_date, reward_stop
 from .services import Tracker, import_legacy
 from .telegram import BotHandler, TelegramClient, safe_delivery_error
 
@@ -127,7 +127,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     templates.env.globals["snooze_default"] = snooze_default
     templates.env.filters["card_label"] = card_label
     templates.env.filters["long_day"] = lambda value: long_day(value if isinstance(value, date) else date.fromisoformat(str(value)[:10]), local_today())
-    templates.env.filters["short_day"] = lambda value: short_day(value if isinstance(value, date) else date.fromisoformat(str(value)[:10]))
     templates.env.globals["reminders_ready"] = bool(cfg.telegram_bot_token and cfg.telegram_chat_ids and cfg.start_background_jobs)
     templates.env.filters["next_anniversary"] = lambda anchor: next_annual_fee(date.fromisoformat(anchor), local_today())
 
@@ -144,8 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             account['is_stale'] = not recorded or (preferences['points_enabled'] and account['reminders_enabled'] and account['check_due_on'] <= local_today())
             account['next_expiry'] = next((row for row in expiries if row['account_id'] == account['id']), None)
         return {'accounts': accounts, 'history': history, 'preferences': preferences,
-                'expiries': expiries, 'latest_entry': next((row for row in history if not row['archived_on']), None),
-                'stale_account_count': sum(account['is_stale'] for account in accounts)}
+                'expiries': expiries, 'latest_entry': next((row for row in history if not row['archived_on']), None)}
 
     def page(request: Request, template: str, **context):
         return templates.TemplateResponse(request=request, name=template, context={"settings": cfg, "today": local_today(), "csrf_token": request.state.csrf_token, "submission_key": uuid.uuid4().hex, "asset_version": asset_version, **context})
@@ -229,53 +227,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 'stop': fee_stop(card, current, cycles, queue, today, cfg.currency) if current else None}
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request, tag: str | None = None, q: str | None = None, view: str | None = None):
-        cards = tracker.list_cards(tag, q)
-        total_cards = tracker.list_cards()
-        for card in total_cards:
-            tracker.ensure_fee_cycle(card['id'], local_today())
+    def dashboard(request: Request):
+        cards, today = tracker.list_cards(), local_today()
+        for card in cards:
+            tracker.ensure_fee_cycle(card['id'], today)
         with db.connect() as conn:
-            tags = conn.execute("SELECT DISTINCT t.name FROM tags t JOIN card_tags ct ON ct.tag_id=t.id JOIN cards c ON c.id=ct.card_id WHERE c.cancelled_on IS NULL ORDER BY t.name").fetchall()
-            upcoming = conn.execute("""SELECT f.*,c.bank,c.name,c.annual_fee_cents,c.image_filename FROM fee_cycles f JOIN cards c ON c.id=f.card_id
+            open_ids = {row['id'] for row in conn.execute("""SELECT f.id FROM fee_cycles f JOIN cards c ON c.id=f.card_id
               WHERE c.cancelled_on IS NULL AND f.status IN ('upcoming','charged','waiver_requested')
-              AND (c.annual_fee_cents>0 OR f.charged_amount_cents>0 OR f.status!='upcoming')""").fetchall()
-            archived_count = conn.execute("SELECT count(*) FROM cards WHERE cancelled_on IS NOT NULL").fetchone()[0]
-        missing_fee_dates = [card for card in total_cards if card['annual_fee_cents'] > 0 and not card['fee_anchor_date']]
-        today = local_today()
-        actions = []
-        for row in upcoming:
-            item = dict(row)
-            action_date = date.fromisoformat(item['next_follow_up_on'] or item['occurrence_date'])
-            if item['status'] == 'charged':
-                action_date = min(action_date, today)
-            item['is_snoozed'] = bool(item['snoozed_until'] and item['snoozed_until'] > today.isoformat())
-            if item['is_snoozed']:
-                action_date = max(action_date, date.fromisoformat(item['snoozed_until']))
-            item['action_on'] = action_date
-            item['days_until'] = (action_date - today).days
-            item['action_label'] = {'waiver_requested': 'Follow up on waiver', 'charged': 'Resolve charged fee'}.get(item['status'], 'Review annual fee')
-            actions.append(item)
-        actions.sort(key=lambda item: (item['action_on'], item['id']))
+              AND (c.annual_fee_cents>0 OR f.charged_amount_cents>0 OR f.status!='upcoming')""")}
         rewards = points_context()
-        if view == "cards": return page(request,"cards.html",active_page="cards",cards=cards,total_cards=total_cards,archived_count=archived_count,tags=tags,selected_tag=tag,query=q or "",archived_view=False)
         report = tracker.fee_outcomes(today.year)
         queue = tracker.notification_queue(rewards['preferences'])
-        rows = lay_line(route_stops(total_cards, {item['id'] for item in actions}, rewards, queue), today)
+        rows = lay_line(route_stops(cards, open_ids, rewards, queue), today)
         stops = [row for row in rows if row['kind'] != 'here']
         wanted = next((stop for stop in stops if stop['key'] == request.query_params.get('stop')), None)
         selected = wanted or next((stop for stop in stops if stop['open']), stops[0] if stops else None)
-        return page(request, "dashboard.html", active_page="overview", cards=total_cards, upcoming=actions, rows=rows, stops=stops, selected=selected,
+        return page(request, "dashboard.html", active_page="overview", rows=rows, stops=stops, selected=selected,
                     fee_totals=report['totals'], next_alert=queue[0] if queue else None,
                     estimates={r['status'] for r in report['outcomes'] if r['amount_estimated']},
-                    open_fee_count=len(actions), due_fee_count=sum(item['days_until'] <= 0 for item in actions),
-                    annual_fee_total=sum(card['annual_fee_cents'] for card in total_cards), missing_fee_dates=missing_fee_dates,
-                    fee_free_cards=[card for card in total_cards if not card['annual_fee_cents'] and not any(stop['kind'] == 'fee' and stop['card']['id'] == card['id'] for stop in stops)],
-                    card_accounts=tracker.accounts_by_card(), points_accounts=rewards['accounts'], latest_entry=rewards['latest_entry'], preferences=rewards['preferences'],
-                    stale_account_count=rewards['stale_account_count'])
+                    annual_fee_total=sum(card['annual_fee_cents'] for card in cards),
+                    missing_fee_dates=[card for card in cards if card['annual_fee_cents'] > 0 and not card['fee_anchor_date']],
+                    fee_free_cards=[card for card in cards if not card['annual_fee_cents'] and not any(stop['kind'] == 'fee' and stop['card']['id'] == card['id'] for stop in stops)],
+                    card_accounts=tracker.accounts_by_card(), points_accounts=rewards['accounts'])
 
     @app.get("/cards",response_class=HTMLResponse)
     def cards_page(request: Request,tag: str | None=None,q: str | None=None):
-        cards=tracker.list_cards(tag,q)
         archived_view = request.query_params.get("archived") == "1"
         with db.connect() as conn:
             tag_scope = "IS NOT NULL" if archived_view else "IS NULL"
@@ -512,7 +488,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                           'sub': {'upcoming': 'Still open', 'charged': 'Charged, still open'}.get(row['status'], OUTCOME[row['status']]), 'href': f"/cards/{row['card_id']}?cycle={row['id']}"}
                          for row in report['outcomes']], today, here=year == today.year) if report['outcomes'] else []
         for row in rows: row['year'] = None  # The page is already about one year.
-        response = page(request,'fee_outcomes.html',active_page='fees',year=year,rows=rows,cards=cards,**report,**fee_calendar(cards),
+        response = page(request,'fee_outcomes.html',active_page='fees',year=year,rows=rows,**report,**fee_calendar(cards),
                         flash={'kind':'error','message':error} if error else None)
         if error: response.status_code = 422
         return response
@@ -614,7 +590,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if result == "saved": flash = {"kind": "success", "message": "Telegram notification settings saved."}
         if result == "test-ok": flash = {"kind": "success", "message": "Telegram connection verified and test message sent."}
         if result == "test-failed": flash = {"kind": "error", "message": "Telegram connection test failed. Check the status below and container logs."}
-        return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, upcoming=upcoming, recent=recent, rows=rows,
+        return page(request, "telegram.html", active_page="telegram", preferences=preferences, summary=summary, rows=rows,
                     configured=bool(cfg.telegram_bot_token and cfg.telegram_chat_ids), token_configured=bool(cfg.telegram_bot_token), chat_count=len(cfg.telegram_chat_ids),
                     worker_enabled=cfg.start_background_jobs, worker_running=worker_running, worker=worker,
                     webhook_enabled=bool(cfg.telegram_webhook_secret), connection=connection, flash=flash)

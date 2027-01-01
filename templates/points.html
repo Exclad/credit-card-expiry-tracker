@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_parts.html" import icon, station, when, line, movement, csrf, notice with context %}
+{% from "_parts.html" import station, when, line, movement, csrf, notice with context %}
 {% set form_values = form_values|default({}) %}
 {% set selected_id = form_values.get('account_id', 'new' if form_values.get('account_name') or not accounts else '') %}
 {% block title %}Points{% endblock %}

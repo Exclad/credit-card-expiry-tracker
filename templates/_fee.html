@@ -1,4 +1,4 @@
-{% from "_parts.html" import icon, station, face, csrf with context %}
+{% from "_parts.html" import station, csrf with context %}
 {# The forms that move a fee along. `uid` keeps field ids unique when a page holds several. #}
 {% macro hidden(status, return_to) %}{{ csrf() }}<input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="happened_on" value="{{ today }}"><input type="hidden" name="return_to" value="{{ return_to }}">{% endmacro %}
 

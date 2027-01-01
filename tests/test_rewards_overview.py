@@ -20,10 +20,10 @@ def test_latest_movement_follows_real_time_across_accounts_and_offsets(tmp_path)
         tracker.record_points('Citi Rewards Points',1200,'web',recorded_at=datetime(2026,10,2,9,tzinfo=timezone.utc))
         for url in ['/points','/']:
             response = client.get(url)
-            assert response.context['latest_entry']['account_name']=='Citi Rewards Points'
-            assert response.context['latest_entry']['delta']==200
             assert 'Citi Rewards Points' in response.text and 'UOB UNI$' in response.text
             assert 'UNI$ stays together' not in response.text and 'One shared pool' not in response.text
+        latest = client.get('/points').context['latest_entry']
+        assert latest['account_name']=='Citi Rewards Points' and latest['delta']==200
         summary = client.get('/points').text.split('class="latest-movement"',1)[1].split('</section>',1)[0]
         assert 'Citi Rewards Points' in summary and '+200' in summary and '+100' not in summary
 
@@ -81,13 +81,12 @@ def test_reward_cards_show_actual_staleness_and_preference(tmp_path):
         tracker.record_points('Old pool',100,'web',recorded_at=now-timedelta(days=31))
         tracker.record_points('Current pool',200,'web',recorded_at=now-timedelta(days=30))
         response = client.get('/points')
-        assert response.context['stale_account_count']==1
         accounts = {row['name']:row for row in response.context['accounts']}
         assert accounts['Old pool']['is_stale'] and not accounts['Current pool']['is_stale']
         tracker.save_telegram_preferences({'fee_lead_enabled':True,'fee_lead_days':[30],
                                           'waiver_repeat_days':7,'points_enabled':False,'points_stale_days':31})
         response = client.get('/points')
-        assert response.context['stale_account_count']==0 and 'Reminders off' in response.text
+        assert not any(row['is_stale'] for row in response.context['accounts']) and 'Reminders off' in response.text
 
 
 def test_overview_orders_followups_and_snoozes_and_shows_fee_amounts(tmp_path):
@@ -105,8 +104,9 @@ def test_overview_orders_followups_and_snoozes_and_shows_fee_amounts(tmp_path):
         tracker.transition_fee(other['id'],'charged',today,amount='199.95')
         tracker.transition_fee(other['id'],'waiver_requested',today,next_follow_up_on=today-timedelta(days=3))
         response = client.get('/')
-        assert response.context['upcoming'][0]['id']==other['id']
-        assert response.context['due_fee_count']==1 and response.context['annual_fee_total']==30000
+        stops = response.context['stops']
+        assert stops[0]['cycle']['id']==other['id']
+        assert [stop['state'] for stop in stops].count('late')==1 and response.context['annual_fee_total']==30000
         assert 'SGD 199.95' in response.text and '3 days overdue' in response.text and 'Snoozed until' in response.text
 
 
@@ -131,7 +131,7 @@ def test_overdue_action_opens_its_cycle_and_errors_keep_selected_cycle(tmp_path)
             'return_to':f'/cards/{card}?cycle={old["id"]}'})
         assert saved.status_code==200 and saved.context['cycles'][0]['id']==old['id']
         assert saved.context['cycles'][0]['status']=='waived'
-        assert old['id'] not in [row['id'] for row in client.get('/').context['upcoming']]
+        assert old['id'] not in [stop['cycle']['id'] for stop in client.get('/').context['stops']]
 
 
 def test_fee_free_cards_do_not_show_up_as_missing_dates_or_open_fees(tmp_path):
@@ -143,7 +143,7 @@ def test_fee_free_cards_do_not_show_up_as_missing_dates_or_open_fees(tmp_path):
         tracker.save_card({'bank':'B','name':'Free no date','annual_fee':'0'})
         paid = tracker.save_card({'bank':'B','name':'Needs date','annual_fee':'10','fee_month':'6'})
         response = client.get('/')
-        assert response.context['open_fee_count']==0
+        assert response.context['stops']==[]
         assert [row['id'] for row in response.context['missing_fee_dates']]==[paid]
 
 

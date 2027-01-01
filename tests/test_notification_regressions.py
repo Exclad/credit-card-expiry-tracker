@@ -1,6 +1,5 @@
 import asyncio
 import io
-import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from urllib.error import HTTPError, URLError
@@ -253,14 +252,15 @@ def test_queue_matches_enabled_delivery_and_shows_history(tmp_path):
         tracker.save_telegram_preferences({'fee_lead_enabled': True, 'fee_lead_days': [7]})
         page = client.get('/telegram')
         assert page.context['summary']['pending_count'] == 1
-        preview = page.context['upcoming'][0]['message']
+        preview = next(row['reminder']['message'] for row in page.context['rows'] if row['state'] == 'open')
         assert client.get('/').context['next_alert']['message'] == preview
         sent = []
         assert tracker.deliver_due(today, sent.append) == 1
         assert sent == [preview]
         page = client.get('/telegram')
         assert page.context['summary']['pending_count'] == 0
-        assert page.context['recent'][0]['entity_name'] == 'Test Due'
+        sent_row = page.context['rows'][0]
+        assert sent_row['state'] == 'waived' and sent_row['reminder']['entity_name'] == 'Test Due'
 
 
 def test_quiet_period_after_points_prompts_until_next_fee(tracker):

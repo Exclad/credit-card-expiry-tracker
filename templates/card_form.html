@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_parts.html" import icon, station, csrf, notice with context %}
+{% from "_parts.html" import station, csrf, notice with context %}
 {% set editing = is_editing|default(card is not none) %}
 {% set submitted = form_values|default({}) %}
 {% set chosen = submitted.get('image_filename', card.image_filename if editing else '') %}

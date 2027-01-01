@@ -129,8 +129,8 @@ def test_dashboard_latest_reward_movement_formats_timestamp(tmp_path):
         client.get('/')
         app.state.tracker.record_points('Citi Rewards',100,'web')
         response = client.get('/')
-        assert response.context['latest_entry']['account_name']=='Citi Rewards'
-        assert 'datetime="' + response.context['latest_entry']['recorded_at'] + '"' in response.text
+        account = app.state.tracker.points_dashboard()[0][0]
+        assert account['name']=='Citi Rewards' and f'datetime="{account["recorded_at"]}"' in response.text
 
 
 def test_cancelled_cards_do_not_schedule_or_deliver_reminders(tracker, db):
